@@ -20,8 +20,11 @@ Table: mu as a function of (u, log gamma), with xi = sin^2(pi u / 2) the cumulat
 p_s (uniform u resolves both ends: 1 - mu ~ (1 - xi)^2 at 1; at 0, grazing chords are short, I_s -> 0
 and mu ~ xi^(1/3)). Bilinear interpolation error at gamma between the grid points: mean 6e-5 in mu,
 max 1e-3 for xi > 1e-3, up to 6e-3 for xi < 1e-3 (mu < 0.08, 0.1 % of the packets).
-Usage: python3 mrw_exit_law.py            writes MRW_exit_table.f90 (next to this script)
-       python3 mrw_exit_law.py --check    interpolation error at gamma between the grid points
+Usage: python3 mrw_exit_law.py               writes MRW_exit_table.f90 (next to this script)
+       python3 mrw_exit_law.py --check       interpolation error at gamma between the grid points
+       python3 mrw_exit_law.py --resolution  interpolation error of the table thinned by 2 and 4 in
+                                             gamma and u (nested grids: 2^n + 1 points), at 8 random
+                                             gamma: the error scales as the square of the spacing
 """
 import os
 import subprocess
@@ -138,8 +141,8 @@ def write_fortran(T, path=os.path.join(os.path.dirname(os.path.abspath(__file__)
 
 
 def interp(T, gam, xi):
-    """Bilinear interpolation as in MRW.f90 (u from xi, log gamma)."""
-    gg = gamma_grid()
+    """Bilinear interpolation as in MRW.f90 (u from xi, log gamma), on the grid of the shape of T."""
+    N_GAM, N_U = T.shape
     g = np.clip(gam, GAM_MIN, GAM_MAX)
     t = np.log(g / GAM_MIN) / np.log(GAM_MAX / GAM_MIN) * (N_GAM - 1)
     j = min(int(t), N_GAM - 2); w = t - j
@@ -159,6 +162,18 @@ if __name__ == "__main__":
         for g in np.sqrt(gg[1:] * gg[:-1])[[0, 1, 3, 8, 16, 31]]:
             err = np.abs(interp(T, g, xs) - inverse_cdf(g)(xs))
             print(f"gamma {g:7.3f}: max |mu error| {err.max():.1e}, mean {err.mean():.1e}")
+    elif "--resolution" in sys.argv:
+        rng = np.random.default_rng(3)
+        gtest = np.exp(rng.uniform(np.log(GAM_MIN), np.log(GAM_MAX), 8))   # off-grid for all grids
+        xs = np.linspace(0, 1, 20001)[1:-1]
+        exact = {g: inverse_cdf(g)(xs) for g in gtest}
+        print(f"{'n_gam':>5} {'n_u':>4} {'values':>7} {'mean |dmu|':>11} {'max, xi>1e-3':>13} {'max, all':>9}")
+        for sg, su in [(1, 1), (2, 1), (1, 2), (2, 2), (4, 1), (1, 4)]:
+            Ts = T[::sg, ::su]
+            err = [np.abs(interp(Ts, g, xs) - exact[g]) for g in gtest]
+            e = np.concatenate(err)
+            e3 = np.concatenate([d[xs > 1e-3] for d in err])
+            print(f"{Ts.shape[0]:5d} {Ts.shape[1]:4d} {Ts.size:7d} {e.mean():11.1e} {e3.max():13.1e} {e.max():9.1e}")
     else:
         write_fortran(T)
         print("wrote MRW_exit_table.f90")
