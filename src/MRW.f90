@@ -37,6 +37,31 @@ module MRW
   real(dp), parameter :: mrw_wall_safety = 1.0e-5_dp
   integer, parameter :: n_min_interactions_MRW = 3
   integer, parameter :: n_mrw_step_max = 100000
+  ! Frequency cutoff. For dust with kappa ~ nu^beta, beta >~ 1.5 (small grains in the far-IR), the
+  ! walk of a non-grey packet has a heavy tail: re-emissions at wavelengths where the sphere is
+  ! transparent escape in a few long flights, which a diffusion step at the Rosseland mean cannot
+  ! represent (extrapolation length growing as sqrt(gamma); -5 to -10 % absorbed energy and -1 to
+  ! -5 % in T in slabs at 20-100 K, mrw_study/test_slab_cold.py, test_slab_bw_cold.py). With the
+  ! cutoff, the walk only represents the wavelengths at which the sphere is thick,
+  ! chi_tr(lambda) * R >= gamma_cut_MRW: diffusion at the dB/dT Rosseland mean of this band,
+  ! deposition at its dB/dT mean absorption opacity, and a re-emission into the thin band (rate
+  ! kappa_ref,thick * p_thin per unit path) ends the walk inside the sphere, the packet being then
+  ! transported explicitly (Densmore et al. 2012; Keady & Cleveland 2017). The walk only starts
+  ! if the packet wavelength is in the thick band. Every thick wavelength has chi_tr * R >=
+  ! gamma_cut, hence so has their Rosseland mean: for gamma_MRW <= gamma_cut_MRW, the walks are
+  ! set by gamma_cut alone (gamma_MRW 2 and 5 give identical runs). Slab errors within 2 % in
+  ! energy and 1-1.7 % in T at 10-1250 K at gamma_cut = 5 (mrw_study/test_slab_cutoff.py)
+  logical :: lmrw_cutoff = .true.
+  real(dp) :: gamma_cut_MRW = 5.0_dp
+
+  ! Leak position: radial density at time t of a packet diffusing from the centre of a sphere of
+  ! radius R_e (absorbing boundary), conditioned on not having left it,
+  !   p(s | tau) ~ s * Sum_n n sin(n pi s) exp(-n^2 pi^2 tau),  s = r / R_e,  tau = D t / R_e^2,
+  ! tabulated as inverse CDF (quantiles) on a log grid in tau; free diffusion below tau_min_leak
+  integer, parameter :: n_tau_leak = 161, n_q_leak = 257
+  real(dp), parameter :: tau_min_leak = 0.01_dp, tau_max_leak = 2.0_dp
+  real(dp), dimension(n_q_leak, n_tau_leak), save :: s_leak_table
+  logical, save :: lleak_table_initialized = .false.
 
 contains
 
@@ -284,5 +309,140 @@ contains
     return
 
   end subroutine make_MRW_step
+
+  !----------------------------------------------
+
+  subroutine initialize_leak_table()
+    ! Quantiles of s = r / R_e of the survival-conditioned diffusion density, on a log grid in tau
+    integer, parameter :: n_s = 2001
+    integer :: k, i, j, nmax, m
+    real(dp) :: tau, s(n_s), p(n_s), c(n_s), q
+
+    if (lleak_table_initialized) return
+
+    do i = 1, n_s
+       s(i) = real(i - 1, dp) / real(n_s - 1, dp)
+    enddo
+    do k = 1, n_tau_leak
+       tau = tau_min_leak * (tau_max_leak / tau_min_leak)**(real(k - 1, dp) / real(n_tau_leak - 1, dp))
+       nmax = min(200, int(sqrt(50.0_dp / (pi * pi * tau))) + 2)
+       do i = 1, n_s
+          p(i) = 0.0_dp
+          do m = 1, nmax
+             p(i) = p(i) + real(m, dp) * sin(real(m, dp) * pi * s(i)) * exp(-(real(m, dp) * pi)**2 * tau)
+          enddo
+          p(i) = max(s(i) * p(i), 0.0_dp)
+       enddo
+       c(1) = 0.0_dp
+       do i = 2, n_s
+          c(i) = c(i - 1) + 0.5_dp * (p(i) + p(i - 1))
+       enddo
+       c = c / c(n_s)
+       i = 1
+       do j = 1, n_q_leak
+          q = real(j - 1, dp) / real(n_q_leak - 1, dp)
+          do while ((i < n_s - 1) .and. (c(i + 1) < q))
+             i = i + 1
+          enddo
+          if (c(i + 1) > c(i)) then
+             s_leak_table(j, k) = s(i) + (q - c(i)) / (c(i + 1) - c(i)) * (s(i + 1) - s(i))
+          else
+             s_leak_table(j, k) = s(i)
+          endif
+       enddo
+       s_leak_table(1, k) = 0.0_dp
+       s_leak_table(n_q_leak, k) = 1.0_dp
+    enddo
+    lleak_table_initialized = .true.
+
+  end subroutine initialize_leak_table
+
+  !----------------------------------------------
+
+  real(dp) function sample_leak_radius(id, tau) result(s_val)
+    ! s = r / R_e of the survival-conditioned diffusion at reduced time tau (bilinear interpolation
+    ! in log tau and quantile); tau < tau_min_leak: free diffusion, s = sqrt(2 tau) |N(0, I_3)|
+    use naleat, only : stream
+    use messages, only : error
+#include "sprng_f.h"
+
+    integer, intent(in) :: id
+    real(dp), intent(in) :: tau
+
+    real(dp) :: x, a, u, b, r1, r2, g1, g2, g3
+    integer :: j, i
+
+    if (.not. lleak_table_initialized) call error("MRW: leak table not initialised")
+    if (tau < tau_min_leak) then
+       ! three normal deviates (Box-Muller)
+       r1 = max(real(sprng(stream(id)), kind=dp), 1.0e-300_dp) ; r2 = real(sprng(stream(id)), kind=dp)
+       g1 = sqrt(-2.0_dp * log(r1)) * cos(2.0_dp * pi * r2)
+       g2 = sqrt(-2.0_dp * log(r1)) * sin(2.0_dp * pi * r2)
+       r1 = max(real(sprng(stream(id)), kind=dp), 1.0e-300_dp) ; r2 = real(sprng(stream(id)), kind=dp)
+       g3 = sqrt(-2.0_dp * log(r1)) * cos(2.0_dp * pi * r2)
+       s_val = min(sqrt(2.0_dp * tau * (g1 * g1 + g2 * g2 + g3 * g3)), 1.0_dp)
+       return
+    endif
+    x = log(min(tau, tau_max_leak) / tau_min_leak) / log(tau_max_leak / tau_min_leak) * real(n_tau_leak - 1, dp)
+    j = min(int(x), n_tau_leak - 2)
+    a = x - real(j, dp)
+    j = j + 1
+    u = real(sprng(stream(id)), kind=dp) * real(n_q_leak - 1, dp)
+    i = min(int(u), n_q_leak - 2)
+    b = u - real(i, dp)
+    i = i + 1
+    s_val = (1.0_dp - a) * ((1.0_dp - b) * s_leak_table(i, j) + b * s_leak_table(i + 1, j)) &
+         + a * ((1.0_dp - b) * s_leak_table(i, j + 1) + b * s_leak_table(i + 1, j + 1))
+    s_val = min(max(s_val, 0.0_dp), 1.0_dp)
+
+  end function sample_leak_radius
+
+  !----------------------------------------------
+
+  subroutine make_MRW_step_cutoff(id, x,y,z, u,v,w, d, chi_trans, sigma_leak, ct, lleak)
+    ! Walk of the thick band (frequency cutoff, see lmrw_cutoff): escape time of the diffusion
+    ! (as make_MRW_step, z_extrap_MRW) competing with the leak into the thin band, exponential with
+    ! rate sigma_leak [AU^-1]. Escape: the packet is moved to the sphere surface, exit law.
+    ! Leak (lleak): the packet is moved to its survival-conditioned position at the leak time,
+    ! isotropic direction. ct: path in the walk [AU]
+    use naleat, only : stream, random_isotropic_direction
+#include "sprng_f.h"
+
+    integer, intent(in) :: id
+    real(kind=dp), intent(inout) :: x, y, z
+    real(kind=dp), intent(out) :: u, v, w, ct
+    real(kind=dp), intent(in) :: d, chi_trans, sigma_leak
+    logical, intent(out) :: lleak
+
+    real(dp) :: un, vn, wn, y_sample, t_leak, R_e, r, rand
+
+    R_e = d + z_extrap_MRW / chi_trans
+    y_sample = sample_zeta(id)
+    ct = -log(y_sample) * cst_ct * chi_trans * R_e**2
+
+    lleak = .false.
+    if (sigma_leak > 0.0_dp) then
+       rand = real(sprng(stream(id)), kind=dp)
+       t_leak = -log(1.0_dp - rand) / sigma_leak
+       lleak = (t_leak < ct)
+    endif
+
+    call random_isotropic_direction(id, un, vn, wn)
+    if (lleak) then
+       ct = t_leak
+       ! tau = D t / R_e^2, D = 1 / (3 chi_trans)
+       r = min(sample_leak_radius(id, ct / (3.0_dp * chi_trans * R_e**2)) * R_e, d)
+       x = x + un * r
+       y = y + vn * r
+       z = z + wn * r
+       call random_isotropic_direction(id, u, v, w)
+    else
+       x = x + un * d
+       y = y + vn * d
+       z = z + wn * d
+       call sample_exit_direction(id, un, vn, wn, u, v, w, d * chi_trans)
+    endif
+
+  end subroutine make_MRW_step_cutoff
 
 end module MRW

@@ -20,7 +20,7 @@ module init_mcfost
   use read_pluto, only : read_pluto_parameters
   use read_spherical_grid, only : read_spherical_grid_parameters
   use read_phantom, only : check_phantom_file_variable_dust
-  use MRW, only : gamma_MRW, mrw_chain_mode, lmrw_after_abs
+  use MRW, only : gamma_MRW, mrw_chain_mode, lmrw_after_abs, lmrw_cutoff, gamma_cut_MRW
 
   implicit none
 
@@ -737,6 +737,17 @@ subroutine initialisation_mcfost()
      case("-mrw_after_scatt")
         i_arg = i_arg + 1
         lmrw_after_abs = .false.
+     case("-mrw_no_cutoff")
+        i_arg = i_arg + 1
+        lmrw_cutoff = .false.
+     case("-mrw_gamma_cut")
+        i_arg = i_arg + 1
+        if (i_arg > n_args) call error("mrw_gamma_cut value needed")
+        call get_command_argument(i_arg, s)
+        read(s,*,iostat=ios) gamma_cut_MRW
+        if (ios /= 0 .or. gamma_cut_MRW <= 0.0_dp) call error("mrw_gamma_cut must be a number > 0")
+        lmrw_cutoff = .true.
+        i_arg = i_arg + 1
      case("-gamma_mrw", "-mrw_gamma")
         i_arg = i_arg + 1
         if (i_arg > n_args) call error("gamma_MRW value needed")
@@ -1996,6 +2007,11 @@ subroutine initialisation_mcfost()
      call warning("MRW only implemented for grains in LTE: turning MRW off")
      lMRW = .false.
   endif
+  ! The frequency cutoff of the MRW is implemented for single (unchained) walks
+  if (lMRW .and. lmrw_cutoff .and. (mrw_chain_mode /= 0)) then
+     call warning("MRW frequency cutoff not implemented with chained walks: turning the cutoff off")
+     lmrw_cutoff = .false.
+  endif
 
   ! Signal handler
   ! do i=1,17
@@ -2100,6 +2116,11 @@ subroutine display_help()
   write(*,*) "                       the extrapolation length on the first step only (testing)"
   write(*,*) "        : -mrw_after_scatt : MRW walks may also start after a scattering (default: only"
   write(*,*) "                       after an absorption, testing)"
+  write(*,*) "        : -mrw_gamma_cut <gamma_cut> : MRW frequency cutoff, the walk only represents the"
+  write(*,*) "                       wavelengths at which the sphere is >= gamma_cut transport mean free"
+  write(*,*) "                       paths thick (default 5)"
+  write(*,*) "        : -mrw_no_cutoff : MRW without frequency cutoff (Rosseland mean of the full"
+  write(*,*) "                       spectrum, testing)"
   write(*,*) "        : -tau_dark_zone_obs <tau_dark_zone> (default : 100)"
   write(*,*) "        : -tau_dark_zone_eq_th <tau_dark_zone> (default : 1500)"
   write(*,*) "        : -origin : save origin of packets received the interest bin"
