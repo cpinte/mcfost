@@ -2012,6 +2012,12 @@ subroutine initialisation_mcfost()
      call warning("MRW frequency cutoff not implemented with chained walks: turning the cutoff off")
      lmrw_cutoff = .false.
   endif
+  ! With the cutoff, the walk spectrum is restricted to wavelengths at which the sphere is at least
+  ! gamma_cut_MRW thick, so a smaller gamma_MRW does not change the walks
+  if (lMRW .and. lmrw_cutoff .and. (gamma_MRW < gamma_cut_MRW)) then
+     write(*,*) "MRW: gamma =", real(gamma_MRW), "below gamma_cut =", real(gamma_cut_MRW), &
+          ": the walks are set by gamma_cut"
+  endif
 
   ! Signal handler
   ! do i=1,17
@@ -2109,7 +2115,8 @@ subroutine display_help()
   write(*,*) "        : -diff_approx : enforce computation of T structure with diff approx."
   write(*,*) "        : -no_diff_approx : compute T structure with only MC method"
   write(*,*) "        : -only_diff_approx : only compute the diffusion approx"
-  write(*,*) "        : -mrw [gamma] : use Modified Random Walk for optically thick cells (gamma >= 2, default 5)"
+  write(*,*) "        : -mrw [gamma] : use Modified Random Walk for optically thick cells (gamma >= 2, default 5;"
+  write(*,*) "                       with the frequency cutoff, gamma < gamma_cut acts as gamma_cut)"
   write(*,*) "        : -gamma_mrw <gamma> : set gamma threshold for MRW (same as -mrw <gamma>)"
   write(*,*) "        : -no_mrw : disable Modified Random Walk (default)"
   write(*,*) "        : -mrw_chain <0|1|2> : MRW steps chained in a cell: 0 no (default), 1 yes, 2 yes with"
