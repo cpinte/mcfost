@@ -20,7 +20,7 @@ module thermal_emission
 
   public :: prob_E_cell, E_totale, nbre_reemission, frac_E_stars, frac_E_disk, L_packet_th, E_abs_nRE, E_abs_nRE_id, &
        correct_E_emission, &
-       DensE, DensE_m1, Dcoeff, chi_Rosseland_MRW, kappa_abs_MRW, chi_max_MRW
+       DensE, DensE_m1, Dcoeff, chi_Rosseland_MRW, kappa_abs_MRW, chi_max_MRW, chi_tr_MRW
 
   public :: allocate_temperature, deallocate_temperature_calculation, realloc_emitting_fractions, &
        allocate_thermal_emission, deallocate_thermal_emission, allocate_weight_proba_emission, &
@@ -29,7 +29,8 @@ module thermal_emission
        select_cellule, temp_finale, temp_finale_nlte, temp_nre, update_proba_abs_nre, &
        repartition_wl_em, repartition_energie, allocate_thermal_energy, set_min_temperature, &
        reset_temperature, reset_thermal_state, &
-       init_MRW_opacities, compute_MRW_opacities, eval_MRW_opacities_at_T
+       init_MRW_opacities, compute_MRW_opacities, eval_MRW_opacities_at_T, &
+       compute_MRW_band_opacities, im_reemission_LTE_band
 
   private
 
@@ -48,6 +49,11 @@ module thermal_emission
   ! kappa_factor [AU^-1]; 0 if the MRW cannot trigger in the cell (d_max * chi_max <= gamma_MRW).
   ! The MRW opacities are only computed when d * chi_max_MRW(icell) > gamma_MRW
   real(kind=dp), dimension(:), allocatable :: chi_max_MRW ! n_cells
+  ! Frequency cutoff of the MRW (MRW.f90, lmrw_cutoff): transport extinction per wavelength
+  ! kappa_abs + (1 - g) kappa_sca [AU^-1, without kappa_factor] and dB/dT * delta_lambda on the
+  ! temperature grid, for the band sums of each walk
+  real(kind=dp), dimension(:,:), allocatable :: chi_tr_MRW ! n_lambda, p_Nc
+  real(kind=dp), dimension(:,:), allocatable :: dB_dT_MRW ! n_lambda, n_T
   real(kind=dp), dimension(:,:), allocatable :: log_E_em_1grain  !n_grains,0:n_T
   real(kind=dp), dimension(:,:), allocatable :: E_em_1grain_nRE, log_E_em_1grain_nRE !n_grains,0:n_T
   ! enthalpy of non equilibrium grains, at the temperature bin centers [Hz] and edges [J]
@@ -127,6 +133,11 @@ subroutine allocate_thermal_emission(Nc,p_Nc)
      if (allocated(kappa_abs_MRW)) deallocate(kappa_abs_MRW)
      allocate(chi_Rosseland_MRW(n_T,p_Nc), kappa_abs_MRW(n_T,p_Nc), stat=alloc_status)
      if (alloc_status > 0) call error('Allocation error MRW opacities')
+     if (allocated(chi_tr_MRW)) deallocate(chi_tr_MRW)
+     if (allocated(dB_dT_MRW)) deallocate(dB_dT_MRW)
+     allocate(chi_tr_MRW(n_lambda,p_Nc), dB_dT_MRW(n_lambda,n_T), stat=alloc_status)
+     if (alloc_status > 0) call error('Allocation error MRW cutoff opacities')
+     chi_tr_MRW = 0.0_dp ; dB_dT_MRW = 0.0_dp
      call first_touch_dp(chi_Rosseland_MRW, size(chi_Rosseland_MRW,kind=int64), 0.0_dp)
      call first_touch_dp(kappa_abs_MRW, size(kappa_abs_MRW,kind=int64), 0.0_dp)
   endif
@@ -249,6 +260,8 @@ subroutine deallocate_thermal_emission()
   if (allocated(chi_Rosseland_MRW)) deallocate(chi_Rosseland_MRW)
   if (allocated(kappa_abs_MRW)) deallocate(kappa_abs_MRW)
   if (allocated(chi_max_MRW)) deallocate(chi_max_MRW)
+  if (allocated(chi_tr_MRW)) deallocate(chi_tr_MRW)
+  if (allocated(dB_dT_MRW)) deallocate(dB_dT_MRW)
   if (lsed_complete) then
      if (allocated(log_Qcool_minus_extra_heating)) deallocate(log_Qcool_minus_extra_heating)
      if (allocated(DensE)) deallocate(DensE, DensE_m1, Dcoeff)
@@ -275,6 +288,8 @@ subroutine deallocate_temperature_calculation()
      if (allocated(chi_Rosseland_MRW)) deallocate(chi_Rosseland_MRW)
      if (allocated(kappa_abs_MRW)) deallocate(kappa_abs_MRW)
      if (allocated(chi_max_MRW)) deallocate(chi_max_MRW)
+     if (allocated(chi_tr_MRW)) deallocate(chi_tr_MRW)
+     if (allocated(dB_dT_MRW)) deallocate(dB_dT_MRW)
   endif
   if (lRE_nLTE) deallocate(kabs_nLTE_CDF, kdB_dT_1grain_nLTE_CDF, log_E_em_1grain,xT_ech_1grain)
   if (lreemission_stats) deallocate(nbre_reemission)
@@ -723,6 +738,20 @@ subroutine init_MRW_opacities(dB_dT)
   if ((.not. allocated(chi_Rosseland_MRW)) .or. (.not. allocated(kappa_abs_MRW))) return
 
   lhas_g = allocated(tab_g_pos)
+  if (allocated(dB_dT_MRW)) dB_dT_MRW(:,:) = dB_dT(:,:)
+  if (allocated(chi_tr_MRW)) then
+     do icell = 1, p_n_cells
+        do lambda = 1, n_lambda
+           k_sca = kappa(icell, lambda) * real(tab_albedo_pos(icell, lambda), kind=dp)
+           if (lhas_g) then
+              g_val = min(max(real(tab_g_pos(icell, lambda), kind=dp), -1.0_dp), 1.0_dp)
+           else
+              g_val = 0.0_dp
+           endif
+           chi_tr_MRW(lambda, icell) = kappa_abs_LTE(icell, lambda) + (1.0_dp - g_val) * k_sca
+        enddo
+     enddo
+  endif
 
   !$omp parallel do collapse(2) default(none) &
   !$omp private(icell, T, lambda, w, k_abs, k_sca, g_val, chi_trans_wl, &
@@ -838,20 +867,26 @@ subroutine init_MRW_cells()
   ! transport opacity interpolated in temperature is at most its maximum over the
   ! temperature grid. If d_max * chi_max <= gamma_MRW, the MRW never triggers in the cell.
 
-  use MRW, only : gamma_MRW, initialize_cumulative_zeta
+  use MRW, only : gamma_MRW, initialize_cumulative_zeta, lmrw_cutoff, initialize_leak_table
 
   integer :: icell, p_icell
   real(kind=dp) :: d_max, chi_max
 
   ! Table of equation (7) of Min et al (2009), used by sample_zeta: only initialised here
   call initialize_cumulative_zeta()
+  if (lmrw_cutoff) call initialize_leak_table()
 
   if (allocated(chi_max_MRW)) deallocate(chi_max_MRW)
   allocate(chi_max_MRW(n_cells))
 
   do icell=1, n_cells
      p_icell = merge(icell, icell1, lvariable_dust)
-     chi_max = maxval(chi_Rosseland_MRW(:,p_icell)) * kappa_factor(icell)
+     if (lmrw_cutoff) then
+        ! the Rosseland mean of the thick band can exceed that of the full spectrum
+        chi_max = maxval(chi_tr_MRW(:,p_icell)) * kappa_factor(icell)
+     else
+        chi_max = maxval(chi_Rosseland_MRW(:,p_icell)) * kappa_factor(icell)
+     endif
      d_max = (3.0_dp * volume(icell) / (4.0_dp * pi))**(1.0_dp/3.0_dp)
      if (d_max * chi_max > gamma_MRW) then
         chi_max_MRW(icell) = chi_max
@@ -898,6 +933,117 @@ subroutine compute_MRW_opacities(id, icell, chi_trans_cell, kappa_abs_ref)
   call interp_MRW_pair(T1, T2, frac, p_icell, icell, chi_trans_cell, kappa_abs_ref)
 
 end subroutine compute_MRW_opacities
+
+!********************************************************************
+
+subroutine compute_MRW_band_opacities(id, icell, d, chi_trans_cell, kappa_abs_ref, sigma_leak)
+  ! MRW opacities with the frequency cutoff (MRW.f90, lmrw_cutoff) for a walk of radius d [AU] in
+  ! cell icell at the live temperature: the thick band is chi_tr(lambda) * kappa_factor * d >=
+  ! gamma_cut_MRW.
+  !   - chi_trans_cell [AU^-1]: dB/dT Rosseland transport mean of the thick band, WITH kappa_factor
+  !   - kappa_abs_ref  [AU^-1]: dB/dT mean absorption opacity of the thick band, WITHOUT kappa_factor
+  !     (convention of xKJ_abs)
+  !   - sigma_leak     [AU^-1]: rate per unit path of the re-emissions into the thin band,
+  !     kappa_abs_ref * kappa_factor * p_thin, p_thin: thin share of kappa_abs dB/dT
+  ! All 0 if the thick band is empty or the cell has no MRW opacities
+
+  use MRW, only : gamma_cut_MRW
+
+  integer, intent(in) :: id, icell
+  real(kind=dp), intent(in) :: d
+  real(kind=dp), intent(out) :: chi_trans_cell, kappa_abs_ref, sigma_leak
+
+  integer :: p_icell, Ti, T1, T2, lambda
+  real :: Temp
+  real(kind=dp) :: frac, chi_cut, wgt, k_abs, sum_dB, sum_inv, sum_k_thick, sum_k_all
+
+  chi_trans_cell = 0.0_dp
+  kappa_abs_ref  = 0.0_dp
+  sigma_leak     = 0.0_dp
+  if (.not.MRW_opacities_available(icell)) return
+  if (.not.allocated(chi_tr_MRW)) return
+
+  p_icell = merge(icell, icell1, lvariable_dust)
+  call Temp_LTE(id, icell, Ti, Temp, frac)
+  T2 = min(max(Ti, 2), n_T)
+  T1 = T2 - 1
+
+  chi_cut = gamma_cut_MRW / (d * kappa_factor(icell))
+  sum_dB = 0.0_dp ; sum_inv = 0.0_dp ; sum_k_thick = 0.0_dp ; sum_k_all = 0.0_dp
+  do lambda = 1, n_lambda
+     wgt = (1.0_dp - frac) * dB_dT_MRW(lambda, T1) + frac * dB_dT_MRW(lambda, T2)
+     if (wgt <= 0.0_dp) cycle
+     k_abs = kappa_abs_LTE(p_icell, lambda)
+     sum_k_all = sum_k_all + wgt * k_abs
+     if (chi_tr_MRW(lambda, p_icell) >= chi_cut) then
+        sum_dB = sum_dB + wgt
+        sum_inv = sum_inv + wgt / chi_tr_MRW(lambda, p_icell)
+        sum_k_thick = sum_k_thick + wgt * k_abs
+     endif
+  enddo
+
+  if ((sum_dB > tiny_dp) .and. (sum_inv > tiny_dp) .and. (sum_k_thick > tiny_dp)) then
+     chi_trans_cell = sum_dB / sum_inv * kappa_factor(icell)
+     kappa_abs_ref = sum_k_thick / sum_dB
+     sigma_leak = kappa_abs_ref * kappa_factor(icell) * max(0.0_dp, 1.0_dp - sum_k_thick / sum_k_all)
+  endif
+
+end subroutine compute_MRW_band_opacities
+
+!********************************************************************
+
+subroutine im_reemission_LTE_band(id, icell, p_icell, d, lthick, rand, lambda)
+  ! Re-emission wavelength from kappa_abs dB/dT at the live temperature, restricted to the thick
+  ! (lthick) or thin band of a walk of radius d [AU] (frequency cutoff of the MRW). Falls back to
+  ! the full spectrum if the band carries no emission
+
+  use MRW, only : gamma_cut_MRW
+
+  integer, intent(in) :: id, icell, p_icell
+  real(kind=dp), intent(in) :: d, rand
+  logical, intent(in) :: lthick
+  integer, intent(inout) :: lambda
+
+  integer :: Ti, T1, T2, l, l_last
+  real :: Temp
+  real(kind=dp) :: frac, chi_cut, wgt, total, target, cumul
+
+  call Temp_LTE(id, icell, Ti, Temp, frac)
+  T2 = min(max(Ti, 2), n_T)
+  T1 = T2 - 1
+  chi_cut = gamma_cut_MRW / (d * kappa_factor(icell))
+
+  total = 0.0_dp
+  do l = 1, n_lambda
+     if ((chi_tr_MRW(l, p_icell) >= chi_cut) .eqv. lthick) then
+        wgt = (1.0_dp - frac) * dB_dT_MRW(l, T1) + frac * dB_dT_MRW(l, T2)
+        total = total + wgt * kappa_abs_LTE(p_icell, l)
+     endif
+  enddo
+
+  if (total <= tiny_dp) then
+     call im_reemission_LTE(id, icell, p_icell, rand, rand, lambda)
+     return
+  endif
+
+  if (lreemission_stats) nbre_reemission(icell,id) = nbre_reemission(icell,id) + 1.0_dp
+  target = rand * total
+  cumul = 0.0_dp
+  l_last = 1
+  do l = 1, n_lambda
+     if ((chi_tr_MRW(l, p_icell) >= chi_cut) .eqv. lthick) then
+        wgt = (1.0_dp - frac) * dB_dT_MRW(l, T1) + frac * dB_dT_MRW(l, T2)
+        if (wgt * kappa_abs_LTE(p_icell, l) > 0.0_dp) l_last = l
+        cumul = cumul + wgt * kappa_abs_LTE(p_icell, l)
+        if (cumul > target) then
+           lambda = l
+           return
+        endif
+     endif
+  enddo
+  lambda = l_last
+
+end subroutine im_reemission_LTE_band
 
 !********************************************************************
 

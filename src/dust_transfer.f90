@@ -1532,8 +1532,9 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
   ! - lom deleted !
 
   use MRW, only : make_MRW_step, gamma_MRW, mrw_wall_safety, n_min_interactions_MRW, n_mrw_step_max, &
-       mrw_chain_mode, z_extrap_MRW, lmrw_after_abs
-  use thermal_emission, only : compute_MRW_opacities, im_reemission_LTE
+       mrw_chain_mode, z_extrap_MRW, lmrw_after_abs, lmrw_cutoff, gamma_cut_MRW, make_MRW_step_cutoff
+  use thermal_emission, only : compute_MRW_opacities, im_reemission_LTE, compute_MRW_band_opacities, &
+       im_reemission_LTE_band, chi_tr_MRW
   use radiation_field, only : xKJ_abs, xN_abs
 
   integer, intent(in) :: id
@@ -1547,8 +1548,8 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
 
   real(kind=dp), dimension(4,4) :: M
   real(kind=dp) :: u1,v1,w1, phi, cospsi
-  real(kind=dp) :: d, d_step, chi_trans_cell, kappa_abs_ref, ct
-  logical :: lmrw_done
+  real(kind=dp) :: d, d_step, chi_trans_cell, kappa_abs_ref, ct, sigma_leak
+  logical :: lmrw_done, lleak
   integer :: step_count
   integer :: igrain, itheta
   integer :: n_iteractions_in_cell, icell_old
@@ -1596,7 +1597,35 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
         ! temperature and the MRW opacities are only computed if d * chi_max_MRW can exceed gamma
         if (associated(distance_to_closest_wall) .and. (chi_max_MRW(icell) > 0.0_dp)) then
            d = distance_to_closest_wall(icell, x, y, z)
-           if (d * chi_max_MRW(icell) > gamma_MRW) then
+           if (lmrw_cutoff .and. (d * chi_max_MRW(icell) > gamma_MRW)) then
+              ! Frequency cutoff (MRW.f90): walk of the thick band only, if the packet wavelength is in it
+              d_step = (1.0_dp - mrw_wall_safety) * d
+              if (chi_tr_MRW(lambda, p_icell) * kappa_factor(icell) * d_step >= gamma_cut_MRW) then
+                 call compute_MRW_band_opacities(id, icell, d_step, chi_trans_cell, kappa_abs_ref, sigma_leak)
+                 if (d_step * chi_trans_cell > gamma_MRW) then
+                    call make_MRW_step_cutoff(id, x, y, z, u, v, w, d_step, chi_trans_cell, sigma_leak, ct, lleak)
+
+                    ! Continuous path-length absorption deposition of the thick band
+                    xKJ_abs(icell, id) = xKJ_abs(icell, id) + kappa_abs_ref * ct * Stokes(1)
+                    if (lsave_n_packet_per_cell) xN_abs(icell, 1, id) = xN_abs(icell, 1, id) + 1.0_dp
+
+                    ! Wavelength at the updated temperature: thin band after a leak (the packet is then
+                    ! transported explicitly), thick band after an escape through the sphere surface
+                    rand = sprng(stream(id))
+                    call im_reemission_LTE_band(id, icell, p_icell, d_step, .not.lleak, rand, lambda)
+                    p_lambda = merge(lambda, 1, l_p_lambda_is_lambda)
+
+                    Stokes(2) = 0.0_dp
+                    Stokes(3) = 0.0_dp
+                    Stokes(4) = 0.0_dp
+                    flag_star = .false.
+                    flag_direct_star = .false.
+                    flag_scatt = .false.
+                    flag_ISM = .false.
+                    n_iteractions_in_cell = 0
+                 endif
+              endif
+           else if (d * chi_max_MRW(icell) > gamma_MRW) then
               call compute_MRW_opacities(id, icell, chi_trans_cell, kappa_abs_ref)
               if (d * chi_trans_cell > gamma_MRW) then
                  lmrw_done = .false.
