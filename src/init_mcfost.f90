@@ -149,6 +149,7 @@ subroutine set_default_variables()
   lProDiMo2mcfost_test = .false.
   lforce_ProDiMo_PAH = .false.
   lforce_diff_approx = .false.
+  ldiff_approx_1D = .false.
   lgap_Gaussian=.false.
   lspot = .false.
   lSeb_Charnoz = .false.
@@ -704,6 +705,9 @@ subroutine initialisation_mcfost()
      case("-diff_approx")
         i_arg = i_arg+1
         lforce_diff_approx=.true.
+     case("-diff_approx_1D")
+        i_arg = i_arg+1
+        ldiff_approx_1D=.true.
      case("-mrw")
         lMRW = .true.
         i_arg = i_arg + 1
@@ -2113,6 +2117,7 @@ subroutine display_help()
   write(*,*) "        : -no_T : skip temperature calculations, force ltemp to F"
   write(*,*) "        : -Tfile <file> : read a given temperature file"
   write(*,*) "        : -diff_approx : enforce computation of T structure with diff approx."
+  write(*,*) "        : -diff_approx_1D : 1+1D (vertical) diffusion approx. instead of the 2D (r,z) one"
   write(*,*) "        : -no_diff_approx : compute T structure with only MC method"
   write(*,*) "        : -only_diff_approx : only compute the diffusion approx"
   write(*,*) "        : -mrw [gamma] : use Modified Random Walk for optically thick cells (gamma >= 2, default 5;"
@@ -2129,7 +2134,7 @@ subroutine display_help()
   write(*,*) "        : -mrw_no_cutoff : MRW without frequency cutoff (Rosseland mean of the full"
   write(*,*) "                       spectrum, testing)"
   write(*,*) "        : -tau_dark_zone_obs <tau_dark_zone> (default : 100)"
-  write(*,*) "        : -tau_dark_zone_eq_th <tau_dark_zone> (default : 1500)"
+  write(*,*) "        : -tau_dark_zone_eq_th <tau_dark_zone> (default : 5000)"
   write(*,*) "        : -origin : save origin of packets received the interest bin"
   write(*,*) "        : -reemission_stats"
   write(*,*) "        : -weight_emission  : weight emission towards disk surface"

@@ -20,7 +20,7 @@ module thermal_emission
 
   public :: prob_E_cell, E_totale, nbre_reemission, frac_E_stars, frac_E_disk, L_packet_th, E_abs_nRE, E_abs_nRE_id, &
        correct_E_emission, &
-       DensE, DensE_m1, Dcoeff, chi_Rosseland_MRW, kappa_abs_MRW, chi_max_MRW, chi_tr_MRW
+       chi_Rosseland_MRW, kappa_abs_MRW, chi_max_MRW, chi_tr_MRW
 
   public :: allocate_temperature, deallocate_temperature_calculation, realloc_emitting_fractions, &
        allocate_thermal_emission, deallocate_thermal_emission, allocate_weight_proba_emission, &
@@ -82,8 +82,6 @@ module thermal_emission
   ! Emission bias towards the disk surface
   real(kind=dp), dimension(:), allocatable :: weight_proba_emission, correct_E_emission
 
-  real(kind=dp), dimension(:,:,:), allocatable :: DensE, DensE_m1 !n_rad, 0:n_z, n_az
-  real(kind=dp), dimension(:,:,:), allocatable :: Dcoeff !n_rad, n_z, n_az
 
 
 
@@ -141,10 +139,6 @@ subroutine allocate_thermal_emission(Nc,p_Nc)
      call first_touch_dp(chi_Rosseland_MRW, size(chi_Rosseland_MRW,kind=int64), 0.0_dp)
      call first_touch_dp(kappa_abs_MRW, size(kappa_abs_MRW,kind=int64), 0.0_dp)
   endif
-
-  allocate(DensE(n_rad,0:nz,n_az), DensE_m1(n_rad,0:nz,n_az), Dcoeff(n_rad,0:nz,n_az), stat=alloc_status)
-  if (alloc_status > 0) call error('Allocation error kappa_abs_1grain')
-  DensE = 0.0 ; DensE_m1 = 0.0
 
   allocate(xT_ech(Nc,nb_proc), stat=alloc_status)
   if (alloc_status > 0) call error('Allocation error xT_ech')
@@ -264,7 +258,6 @@ subroutine deallocate_thermal_emission()
   if (allocated(dB_dT_MRW)) deallocate(dB_dT_MRW)
   if (lsed_complete) then
      if (allocated(log_Qcool_minus_extra_heating)) deallocate(log_Qcool_minus_extra_heating)
-     if (allocated(DensE)) deallocate(DensE, DensE_m1, Dcoeff)
      call deallocate_radiation_field()
      if (allocated(nbre_reemission)) deallocate(nbre_reemission)
      if (allocated(kdB_dT_CDF)) deallocate(kdB_dT_CDF)

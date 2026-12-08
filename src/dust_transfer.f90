@@ -314,7 +314,7 @@ subroutine init_dust_transfer()
 
         if (lonly_diff_approx) then
            call lect_temperature()
-           call Temp_approx_diffusion_vertical()
+           call compute_diffusion_approx()
            call diffusion_approx_nLTE_nRE()
            call timer_start(t_output)
            call ecriture_temperature(2)
@@ -737,7 +737,7 @@ subroutine dust_transfer_sub()
         call reset_sed() ! for the next step
         if (lapprox_diffusion .and. l_is_dark_zone .and. &
            (lemission_mol .or. lprodimo .or. lML .or. lforce_diff_approx .or. lemission_atom)) then
-           call Temp_approx_diffusion_vertical()
+           call compute_diffusion_approx()
            call diffusion_approx_nLTE_nRE()
            if (.not. lmcfost_lib) call ecriture_temperature(2)
         endif
@@ -985,8 +985,7 @@ subroutine run_thermal_mc(lwrite_output)
 
   if (lapprox_diffusion.and.l_is_dark_zone.and.&
    (lemission_mol.or.lprodimo.or.lML.or.lforce_diff_approx.or.lemission_atom).and.lwrite) then
-     call Temp_approx_diffusion_vertical()
-     ! call Temp_approx_diffusion()
+     call compute_diffusion_approx()
      call diffusion_approx_nLTE_nRE()
      if (.not. lmcfost_lib) call ecriture_temperature(2)
   endif
