@@ -30,37 +30,24 @@ end subroutine compute_diffusion_approx
 subroutine Temp_approx_diffusion()
   ! Temperature of the dark zone from the 2D (r,z) diffusion approximation, started from the current
   ! Tdust (the 1+1D solution): steady state of div(D grad E) = 0, with E = T^4 and the Rosseland
-  ! diffusion coefficient D(T) of each cell (Picard iterations on D).
-  ! Finite volumes on the cylindrical grid. A radial face couples a cell to every cell of the
-  ! neighbouring column that overlaps it in z (the rows of a flared grid are at different heights),
-  ! with the area 2 pi r_lim h_overlap; a vertical face couples it to the cells above and below.
-  ! Face conductances: distances centre-face divided by D, in series. Zero flux through the mid-plane;
-  ! the cells around the domain keep their Monte Carlo temperature (Dirichlet). Domain: the cells of
-  ! the 1+1D solver (dark zone + delta_cell_dark_zone). 2D grids only (n_az = 1).
-  ! Linear solve for a given D: block Gauss-Seidel over the columns, each column solved exactly
-  ! (tridiagonal), alternating the sweep direction, stopped on the residual of the discrete equations.
+  ! diffusion coefficient D(T) of each cell. Picard iterations on D, each with the linear solve of
+  ! solve_diffusion_2D. The cells around the domain keep their Monte Carlo temperature (Dirichlet).
+  ! Domain: the cells of the 1+1D solver (dark zone + delta_cell_dark_zone). 2D grids only (n_az = 1).
   ! C. Pinte, 12/2026
 
-  integer, parameter :: n_picard_max = 200, n_sweep_max = 200000
-  real(kind=dp), parameter :: tol_res = 1.0e-9_dp, tol_T = 1.0e-6_dp
+  integer, parameter :: n_picard_max = 200
+  real(kind=dp), parameter :: tol_T = 1.0e-6_dp
 
   real(kind=dp), dimension(:,:), allocatable :: E, D
-  real(kind=dp), dimension(nz) :: a, b, c, rhs, cp, dp_, x
   integer, dimension(n_rad) :: jtop
-  integer :: i1, i2, i, j, k, ip, jp, jp1, jp2, n_picard, n_sweep, isweep, idir, icell, n_tot
-  real(kind=dp) :: zl, zu, h, ov, g, area_z, rf, res, res_max, num, den, dT_max, T_new, m
+  integer :: i1, i2, i, j, n_picard, n_sweep, n_tot, icell
+  real(kind=dp) :: res_max, dT_max, T_new
 
   if (n_az > 1) call error("2D diffusion approximation: 2D grids only")
 
   write(*,*) "Computing 2D diffusion approx. in central parts of the disk"
 
-  k = 1
-  i1 = max(ri_in_dark_zone(k) - delta_cell_dark_zone, 3)
-  i2 = min(ri_out_dark_zone(k) + delta_cell_dark_zone, n_rad-2)
-  jtop = 0
-  do i=i1,i2
-     jtop(i) = min(zj_sup_dark_zone(i,1) + delta_cell_dark_zone, nz-1)
-  enddo
+  call diffusion_domain(i1, i2, jtop)
 
   allocate(E(n_rad,nz), D(n_rad,nz))
   do i=1,n_rad
@@ -70,6 +57,7 @@ subroutine Temp_approx_diffusion()
   enddo
 
   n_tot = 0
+  dT_max = huge(1.0_dp)
   picard : do n_picard=1, n_picard_max
      ! Diffusion coefficients at the current temperature (domain and its Dirichlet neighbours)
      do i=max(i1-1,1), min(i2+1,n_rad)
@@ -78,100 +66,7 @@ subroutine Temp_approx_diffusion()
         enddo
      enddo
 
-     ! Temperatures before the linear solve
-     do i=i1,i2
-        do j=1,jtop(i)
-           Tdust(cell_map(i,j,1)) = real(E(i,j)**0.25_dp)
-        enddo
-     enddo
-
-     sweeps : do n_sweep=1, n_sweep_max
-        idir = merge(1,-1,mod(n_sweep,2)==1)
-        do isweep=0, i2-i1
-           i = merge(i1+isweep, i2-isweep, idir==1)
-           area_z = pi * (r_lim(i)**2 - r_lim(i-1)**2)
-           h = cell_height(i,1)
-           do j=1,jtop(i)
-              a(j) = 0.0_dp ; c(j) = 0.0_dp ; b(j) = 0.0_dp ; rhs(j) = 0.0_dp
-              ! vertical faces
-              if (j > 1) then
-                 g = area_z / (0.5_dp*h/D(i,j) + 0.5_dp*h/D(i,j-1))
-                 a(j) = -g ; b(j) = b(j) + g
-              endif
-              if (j < nz) then
-                 g = area_z / (0.5_dp*h/D(i,j) + 0.5_dp*h/D(i,j+1))
-                 b(j) = b(j) + g
-                 if (j < jtop(i)) then
-                    c(j) = -g
-                 else
-                    rhs(j) = rhs(j) + g * E(i,j+1) ! Dirichlet
-                 endif
-              endif
-              ! radial faces: overlapping cells of the columns i-1 and i+1 (lagged values)
-              zl = z_lim(i,j) ; zu = z_lim(i,j+1)
-              do ip=i-1,i+1,2
-                 rf = r_lim(min(i,ip))
-                 jp1 = max(int(zl/cell_height(ip,1))+1, 1)
-                 jp2 = min(int(zu/cell_height(ip,1))+1, nz)
-                 do jp=jp1,jp2
-                    ov = min(zu, z_lim(ip,jp+1)) - max(zl, z_lim(ip,jp))
-                    if (ov <= 0.0_dp) cycle
-                    g = 2.0_dp*pi*rf*ov / (abs(rf - r_grid(cell_map(i,j,1)))/D(i,j) + &
-                         abs(r_grid(cell_map(ip,jp,1)) - rf)/D(ip,jp))
-                    b(j) = b(j) + g
-                    rhs(j) = rhs(j) + g * E(ip,jp)
-                 enddo
-              enddo
-           enddo
-           ! Thomas algorithm
-           cp(1) = c(1)/b(1) ; dp_(1) = rhs(1)/b(1)
-           do j=2,jtop(i)
-              m = b(j) - a(j)*cp(j-1)
-              cp(j) = c(j)/m
-              dp_(j) = (rhs(j) - a(j)*dp_(j-1))/m
-           enddo
-           x(jtop(i)) = dp_(jtop(i))
-           do j=jtop(i)-1,1,-1
-              x(j) = dp_(j) - cp(j)*x(j+1)
-           enddo
-           E(i,1:jtop(i)) = x(1:jtop(i))
-        enddo
-
-        ! Residual of the discrete equations, relative to the total conductance x E
-        if (mod(n_sweep,20) == 0) then
-           res_max = 0.0_dp
-           do i=i1,i2
-              area_z = pi * (r_lim(i)**2 - r_lim(i-1)**2)
-              h = cell_height(i,1)
-              do j=1,jtop(i)
-                 num = 0.0_dp ; den = 0.0_dp
-                 if (j > 1) then
-                    g = area_z / (0.5_dp*h/D(i,j) + 0.5_dp*h/D(i,j-1))
-                    num = num + g*(E(i,j-1)-E(i,j)) ; den = den + g
-                 endif
-                 if (j < nz) then
-                    g = area_z / (0.5_dp*h/D(i,j) + 0.5_dp*h/D(i,j+1))
-                    num = num + g*(E(i,j+1)-E(i,j)) ; den = den + g
-                 endif
-                 zl = z_lim(i,j) ; zu = z_lim(i,j+1)
-                 do ip=i-1,i+1,2
-                    rf = r_lim(min(i,ip))
-                    jp1 = max(int(zl/cell_height(ip,1))+1, 1)
-                    jp2 = min(int(zu/cell_height(ip,1))+1, nz)
-                    do jp=jp1,jp2
-                       ov = min(zu, z_lim(ip,jp+1)) - max(zl, z_lim(ip,jp))
-                       if (ov <= 0.0_dp) cycle
-                       g = 2.0_dp*pi*rf*ov / (abs(rf - r_grid(cell_map(i,j,1)))/D(i,j) + &
-                            abs(r_grid(cell_map(ip,jp,1)) - rf)/D(ip,jp))
-                       num = num + g*(E(ip,jp)-E(i,j)) ; den = den + g
-                    enddo
-                 enddo
-                 res_max = max(res_max, abs(num)/(den*E(i,j)))
-              enddo
-           enddo
-           if (res_max < tol_res) exit sweeps
-        endif
-     enddo sweeps
+     call solve_diffusion_2D(E, D, i1, i2, jtop, res_max, n_sweep)
      n_tot = n_tot + n_sweep
 
      ! Change of temperature over this Picard iteration
@@ -200,34 +95,192 @@ end subroutine Temp_approx_diffusion
 
 !************************************************************
 
+subroutine diffusion_domain(i1, i2, jtop)
+  ! Cells of the diffusion approximation: radial indices i1 to i2, rows 1 to jtop(i) in each column
+  ! (dark zone + delta_cell_dark_zone cells, below the top row of the grid)
+
+  integer, intent(out) :: i1, i2
+  integer, dimension(n_rad), intent(out) :: jtop
+  integer :: i
+
+  i1 = max(ri_in_dark_zone(1) - delta_cell_dark_zone, 3)
+  i2 = min(ri_out_dark_zone(1) + delta_cell_dark_zone, n_rad-2)
+  jtop = 0
+  do i=i1,i2
+     jtop(i) = min(zj_sup_dark_zone(i,1) + delta_cell_dark_zone, nz-1)
+  enddo
+
+  return
+
+end subroutine diffusion_domain
+
+!************************************************************
+
+subroutine solve_diffusion_2D(E, D, i1, i2, jtop, res_max, n_sweep)
+  ! Steady state of div(D grad E) = 0 in the cells (i,j), i1 <= i <= i2, 1 <= j <= jtop(i), for a given D.
+  ! Finite volumes on the 2D cylindrical grid. A radial face couples a cell to every cell of the
+  ! neighbouring column that overlaps it in z (the rows of a flared grid are at different heights),
+  ! with the area 2 pi r_lim h_overlap; a vertical face couples it to the cells above and below, with
+  ! the area pi (r_lim(i)^2 - r_lim(i-1)^2). Face conductances: distances centre-face divided by D, in
+  ! series. Zero flux through the mid-plane; the other cells keep their value of E (Dirichlet).
+  ! Block Gauss-Seidel over the columns, each column solved exactly (tridiagonal), alternating the sweep
+  ! direction, stopped when the residual of the discrete equations, relative to the total conductance
+  ! times E, is below tol_res.
+  ! E: initial guess in the domain, boundary values outside; solution on output.
+
+  real(kind=dp), dimension(n_rad,nz), intent(inout) :: E
+  real(kind=dp), dimension(n_rad,nz), intent(in) :: D
+  integer, intent(in) :: i1, i2
+  integer, dimension(n_rad), intent(in) :: jtop
+  real(kind=dp), intent(out) :: res_max
+  integer, intent(out) :: n_sweep
+
+  integer, parameter :: n_sweep_max = 200000
+  real(kind=dp), parameter :: tol_res = 1.0e-9_dp
+
+  real(kind=dp), dimension(nz) :: a, b, c, rhs, cp, dp_, x
+  real(kind=dp) :: gm, gp, gr, grE, m
+  integer :: i, j, isweep
+
+  res_max = huge(1.0_dp)
+  do n_sweep=1, n_sweep_max
+     do isweep=0, i2-i1
+        i = merge(i1+isweep, i2-isweep, mod(n_sweep,2)==1)
+        do j=1,jtop(i)
+           call diffusion_couplings(E, D, i, j, gm, gp, gr, grE)
+           a(j) = -gm ; b(j) = gm + gp + gr ; rhs(j) = grE
+           if (j < jtop(i)) then
+              c(j) = -gp
+           else
+              c(j) = 0.0_dp ; rhs(j) = rhs(j) + gp * E(i,j+1) ! Dirichlet
+           endif
+        enddo
+        ! Thomas algorithm (a(1) = 0: zero flux through the mid-plane)
+        cp(1) = c(1)/b(1) ; dp_(1) = rhs(1)/b(1)
+        do j=2,jtop(i)
+           m = b(j) - a(j)*cp(j-1)
+           cp(j) = c(j)/m
+           dp_(j) = (rhs(j) - a(j)*dp_(j-1))/m
+        enddo
+        x(jtop(i)) = dp_(jtop(i))
+        do j=jtop(i)-1,1,-1
+           x(j) = dp_(j) - cp(j)*x(j+1)
+        enddo
+        E(i,1:jtop(i)) = x(1:jtop(i))
+     enddo
+
+     ! Residual of the discrete equations
+     if (mod(n_sweep,20) == 0) then
+        res_max = 0.0_dp
+        do i=i1,i2
+           do j=1,jtop(i)
+              call diffusion_couplings(E, D, i, j, gm, gp, gr, grE)
+              res_max = max(res_max, abs(gm*E(i,max(j-1,1)) + gp*E(i,j+1) + grE - (gm+gp+gr)*E(i,j)) / &
+                   ((gm+gp+gr)*E(i,j)))
+           enddo
+        enddo
+        if (res_max < tol_res) return
+     endif
+  enddo
+  n_sweep = n_sweep_max
+  call warning("2D diffusion approximation: linear solve did not converge")
+
+  return
+
+end subroutine solve_diffusion_2D
+
+!************************************************************
+
+subroutine diffusion_couplings(E, D, i, j, gm, gp, gr, grE)
+  ! Face conductances of cell (i,j) of a 2D cylindrical grid: to the cells below (gm, 0 for j = 1:
+  ! zero flux through the mid-plane) and above (gp) in the same column, and the sum over the cells of
+  ! the columns i-1 and i+1 that overlap it in z (gr), with the sum of conductance x E of these cells
+  ! (grE). In a flared grid, the two cells of a radial face have their centres at different heights:
+  ! E of each cell is extrapolated to the middle of the overlap with its vertical gradient (deferred
+  ! correction, included in grE), so that the radial flux does not pick up the vertical gradient.
+
+  real(kind=dp), dimension(n_rad,nz), intent(in) :: E, D
+  integer, intent(in) :: i, j
+  real(kind=dp), intent(out) :: gm, gp, gr, grE
+
+  real(kind=dp) :: area_z, h, zl, zu, rf, ov, g, zm, dEdz_ij
+  integer :: ip, jp
+
+  area_z = pi * (r_lim(i)**2 - r_lim(i-1)**2)
+  h = cell_height(i,1)
+  gm = 0.0_dp
+  if (j > 1) gm = area_z / (0.5_dp*h/D(i,j) + 0.5_dp*h/D(i,j-1))
+  gp = area_z / (0.5_dp*h/D(i,j) + 0.5_dp*h/D(i,j+1))
+
+  dEdz_ij = dE_dz(E, i, j)
+  gr = 0.0_dp ; grE = 0.0_dp
+  zl = z_lim(i,j) ; zu = z_lim(i,j+1)
+  do ip=i-1,i+1,2
+     rf = r_lim(min(i,ip))
+     do jp=max(int(zl/cell_height(ip,1))+1, 1), min(int(zu/cell_height(ip,1))+1, nz)
+        ov = min(zu, z_lim(ip,jp+1)) - max(zl, z_lim(ip,jp))
+        if (ov <= 0.0_dp) cycle
+        zm = max(zl, z_lim(ip,jp)) + 0.5_dp*ov
+        g = 2.0_dp*pi*rf*ov / (abs(rf - r_grid(cell_map(i,j,1)))/D(i,j) + abs(r_grid(cell_map(ip,jp,1)) - rf)/D(ip,jp))
+        gr = gr + g
+        grE = grE + g * (E(ip,jp) + dE_dz(E, ip, jp) * (zm - z_grid(cell_map(ip,jp,1))) &
+             - dEdz_ij * (zm - z_grid(cell_map(i,j,1))))
+     enddo
+  enddo
+
+  return
+
+end subroutine diffusion_couplings
+
+!************************************************************
+
+real(kind=dp) function dE_dz(E, i, j)
+  ! Vertical gradient of E in cell (i,j): centred difference, mirror at the mid-plane, one-sided at the top
+
+  real(kind=dp), dimension(n_rad,nz), intent(in) :: E
+  integer, intent(in) :: i, j
+
+  if (j == 1) then
+     dE_dz = (E(i,2) - E(i,1)) / (z_grid(cell_map(i,2,1)) + z_grid(cell_map(i,1,1)))
+  else if (j == nz) then
+     dE_dz = (E(i,nz) - E(i,nz-1)) / (z_grid(cell_map(i,nz,1)) - z_grid(cell_map(i,nz-1,1)))
+  else
+     dE_dz = (E(i,j+1) - E(i,j-1)) / (z_grid(cell_map(i,j+1,1)) - z_grid(cell_map(i,j-1,1)))
+  endif
+
+  return
+
+end function dE_dz
+
+!************************************************************
+
 function diffusion_coeff(icell, Temp)
-  ! Rosseland diffusion coefficient of a cell, D = c / (3 chi_R), up to a constant factor
+  ! Rosseland diffusion coefficient of a cell, D = 1 / (3 chi_R), with
+  ! 1/chi_R = sum(dB/dT / kappa dlambda) / sum(dB/dT dlambda) on the wavelength grid
+  ! (the ratio of the two sums is exact for a grey opacity). Units of 1/kappa.
 
   integer, intent(in) :: icell
   real(kind=dp), intent(in) :: Temp
   real(kind=dp) :: diffusion_coeff
 
-  real(kind=dp) :: wl, delta_wl, cst, cst_wl, coeff_exp, dB_dT, total_sum
+  real(kind=dp) :: wl, x, coeff_exp, dB_dT, sum_k, sum_B
   integer :: lambda, p_icell
 
   p_icell = icell1
   if (lvariable_dust) p_icell = icell
 
-  cst = thermal_const/Temp
-  total_sum = 0.0_dp
+  sum_k = 0.0_dp ; sum_B = 0.0_dp
   do lambda=1, n_lambda
-     wl = tab_lambda(lambda)*1.e-6
-     delta_wl = tab_delta_lambda(lambda)*1.e-6
-     cst_wl = cst/wl
-     if (cst_wl < 200.0) then
-        coeff_exp = exp(cst_wl)
-        dB_dT = cst_wl*coeff_exp/((wl**5)*(coeff_exp-1.0)**2)
-     else
-        dB_dT = 0.0_dp
+     wl = tab_lambda(lambda)*1.e-6_dp
+     x = thermal_const/(Temp*wl)
+     if (x < 200.0_dp) then
+        coeff_exp = exp(x)
+        dB_dT = x*coeff_exp/((wl**5)*(coeff_exp-1.0_dp)**2) * tab_delta_lambda(lambda) ! up to a constant
+        sum_B = sum_B + dB_dT
+        sum_k = sum_k + dB_dT/(kappa(p_icell,lambda)*kappa_factor(icell))
      endif
-     total_sum = total_sum + dB_dT/(kappa(p_icell,lambda)*kappa_factor(icell)) * delta_wl
   enddo
-  diffusion_coeff = pi/(12.*sigma) * total_sum/Temp**3
+  diffusion_coeff = sum_k/(3.0_dp*sum_B)
 
   return
 
@@ -243,17 +296,17 @@ subroutine Temp_approx_diffusion_vertical()
   ! Domain: dark zone + delta_cell_dark_zone cells, as in the 2D solver.
   ! C. Pinte
 
-  integer :: i, j, k, jtop
+  integer :: i, j, i1, i2
+  integer, dimension(n_rad) :: jtop
   real :: T_b
 
   write(*,*) "Computing 1+1D diffusion approx. in central parts of the disk"
 
-  k=1
-  do i=max(ri_in_dark_zone(k) - delta_cell_dark_zone,3) , min(ri_out_dark_zone(k) + delta_cell_dark_zone,n_rad-2)
-     jtop = min(zj_sup_dark_zone(i,k) + delta_cell_dark_zone, nz-1)
-     T_b = Tdust(cell_map(i,jtop+1,k))
-     do j=1,jtop
-        Tdust(cell_map(i,j,k)) = T_b
+  call diffusion_domain(i1, i2, jtop)
+  do i=i1,i2
+     T_b = Tdust(cell_map(i,jtop(i)+1,1))
+     do j=1,jtop(i)
+        Tdust(cell_map(i,j,1)) = T_b
      enddo
   enddo
 
