@@ -293,6 +293,10 @@ contains
     d10 = diffusion_coeff(1, 1.0e-3_dp)
     call check("Rosseland D at T below the wavelength grid: finite, 1/(3 kappa)", abs(d10*7.5_dp - 1.0_dp) < 1.0e-12_dp, &
          d10*7.5_dp - 1.0_dp)
+    d10 = diffusion_coeff(1, 0.0_dp)
+    call check("Rosseland D at T = 0: finite, 1/(3 kappa)", abs(d10*7.5_dp - 1.0_dp) < 1.0e-12_dp, d10*7.5_dp - 1.0_dp)
+    d10 = diffusion_coeff(1, -5.0_dp)
+    call check("Rosseland D at T < 0: finite, 1/(3 kappa)", abs(d10*7.5_dp - 1.0_dp) < 1.0e-12_dp, d10*7.5_dp - 1.0_dp)
     call init_opacity(1.0_dp)
     d10 = diffusion_coeff(1, 10.0_dp) ; d100 = diffusion_coeff(1, 100.0_dp) ; d1000 = diffusion_coeff(1, 1000.0_dp)
     call check("Rosseland D decreases with T for kappa ~ 1/lambda", (d10 > d100) .and. (d100 > d1000))

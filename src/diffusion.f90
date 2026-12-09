@@ -272,7 +272,7 @@ function diffusion_coeff(icell, Temp)
   sum_k = 0.0_dp ; sum_B = 0.0_dp
   do lambda=1, n_lambda
      wl = tab_lambda(lambda)*1.e-6_dp
-     x = thermal_const/(Temp*wl)
+     x = thermal_const/(max(Temp, 1.0e-10_dp)*wl) ! T <= 0: x > 200 everywhere, low-temperature limit below
      if (x < 200.0_dp) then
         coeff_exp = exp(x)
         dB_dT = x*coeff_exp/((wl**5)*(coeff_exp-1.0_dp)**2) * tab_delta_lambda(lambda) ! up to a constant
