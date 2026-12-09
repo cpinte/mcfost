@@ -820,6 +820,11 @@ def test_pinte2009_benchmark(tau, temp_tol, opt):
                            ("MCFOST 2009", "mcfost/tau="+tau+"_aniso/T/Radial_temp_tau="+tau+".txt")]:
         ref = np.loadtxt(results+"/"+filename, comments="#")
         ref = ref[(ref[:,0] >= r.min()) & (ref[:,0] <= r.max())] # some codes extend beyond the disc
+        if code == "MCFOST 2009" and opt == "-diff_approx":
+            # MCFOST 2009 used the 1+1D (vertical) diffusion approximation, which has no radial
+            # transport and is too cold just behind the inner rim (25-34 % below the 2D solution at
+            # 0.108-0.119 au, which agrees with MCMax and TORUS there)
+            ref = ref[ref[:,0] >= 0.13]
         ratio = np.interp(np.log(ref[:,0]), np.log(r), T[0,:]) / ref[:,1]
         print(code, "midplane temperature ratio:", ratio.min(), ratio.max())
         assert np.all(abs(ratio - 1) < temp_tol), f"midplane temperature differs from {code}"
