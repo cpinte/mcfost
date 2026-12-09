@@ -280,7 +280,11 @@ function diffusion_coeff(icell, Temp)
         sum_k = sum_k + dB_dT/(kappa(p_icell,lambda)*kappa_factor(icell))
      endif
   enddo
-  diffusion_coeff = sum_k/(3.0_dp*sum_B)
+  if (sum_B > 0.0_dp) then
+     diffusion_coeff = sum_k/(3.0_dp*sum_B)
+  else ! T too low for the wavelength grid (x > 200 everywhere): opacity at the longest wavelength
+     diffusion_coeff = 1.0_dp/(3.0_dp*kappa(p_icell,n_lambda)*kappa_factor(icell))
+  endif
 
   return
 
@@ -325,7 +329,7 @@ subroutine diffusion_approx_nLTE_nRE()
   if (lRE_nLTE) then
      do k=1,n_az
         do i=ri_in_dark_zone(k), ri_out_dark_zone(k)
-           do j=1,zj_sup_dark_zone(i,1)
+           do j=1,zj_sup_dark_zone(i,k)
               icell = cell_map(i,j,k)
               Tdust_1grain(:,icell) = Tdust(icell)
            enddo !j
@@ -336,7 +340,7 @@ subroutine diffusion_approx_nLTE_nRE()
   if (lnRE) then
       do k=1,n_az
         do i=ri_in_dark_zone(k), ri_out_dark_zone(k)
-           do j=1,zj_sup_dark_zone(i,1)
+           do j=1,zj_sup_dark_zone(i,k)
               icell = cell_map(i,j,k)
               Tdust_1grain_nRE(:,icell) = Tdust(icell)
               l_RE(:,icell) = .true.
