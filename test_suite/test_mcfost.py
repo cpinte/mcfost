@@ -1186,6 +1186,35 @@ def test_sublimation_hydrostatic():
     assert os.path.isfile(output_file(root_dir+"/data_1.0/RT.fits.gz"))
 
 
+def test_hydrostatic_dark_zone():
+    # Hydrostatic equilibrium with a dark zone (ref4.1_hydrostatic, 1e-2 Msun of dust smaller than
+    # 1 micron): the diffusion approximation is applied after each Monte Carlo step, the dark zone
+    # is redefined after each density update, and the mid-plane is not left at 1 K
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "ref4.1_hydrostatic_dark_zone"
+    clean_results(root_dir)
+    os.makedirs(root_dir, exist_ok=True)
+    para = root_dir+"/hydro.para"
+    make_para("test_data/ref4.1_hydrostatic/ref4.1_hydrostatic.para", para,
+              {"dust mass": set_first_value("1.e-2"),
+               "amin, amax": set_first_values("0.03 1.0"),
+               "nbr_photons_eq_th": set_first_value("1.28e5")})
+
+    n_iter = 3
+    stdout = run_mcfost(para, root_dir, "-n_iter_physics "+str(n_iter))
+    assert stdout.count("Temperature computed with 2D diffusion approximation") == n_iter
+    n_dark = [int(l.split("updated:")[1].split()[0]) for l in stdout.splitlines() if "Dark zone updated" in l]
+    assert len(n_dark) == n_iter - 1
+    assert min(n_dark) > 0
+
+    hdu = fits.open(root_dir+"/data_th/Temperature.fits.gz")
+    assert hdu[0].header["DIFF_APPROX"]
+    T = hdu[0].data
+    assert np.isfinite(T).all()
+    assert T[0, 20:90].min() > 1.5 # mid-plane in the dark zone (radial cells 18 to 94)
+
+
 def test_sublimation_sed_only():
     # SED computed without the temperature calculation (-no_T), from the temperature,
     # sublimation radius and sublimation mask of a previous run: same SED as the one
