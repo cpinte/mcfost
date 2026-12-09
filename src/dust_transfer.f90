@@ -1036,7 +1036,7 @@ subroutine run_thermal_mc(lwrite_output)
   endif
   if (time > 60) then
      itime = int(time)
-     write (*,'(" Temperature calculation complete in ", I3, "h", I3, "m", I3, "s")')  &
+     write (*,'(" Temperature calculation complete in ", I0, "h", I3, "m", I3, "s")')  &
           itime/3600, mod(itime/60,60), mod(itime,60)
   else
      itime = int(time)
@@ -1061,7 +1061,7 @@ subroutine run_image_mc()
   integer :: ibin, iaz, itime, i
   integer :: nnfot1_start, n_photons2
   real :: n_phot_lim, time
-  integer :: time_1, time_2, time_RT, time_source_fct
+  integer(kind=8) :: time_1, time_2, time_RT, time_source_fct
   logical :: laffichage
 
   time_source_fct = 0 ; time_RT = 0
@@ -1123,7 +1123,7 @@ subroutine run_image_mc()
      time=(time_end - time_begin)/real(time_tick)
      if (time > 60) then
         itime = int(time)
-        write (*,'(" Time = ", I3, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
+        write (*,'(" Time = ", I0, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
      else
         write (*,'(" Time = ", F5.2, "s")')  time
      endif
@@ -1175,7 +1175,7 @@ subroutine run_image_mc()
         time=(time_end - time_begin)/real(time_tick)
         if (time > 60) then
            itime = int(time)
-           write (*,'(" Time = ", I3, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
+           write (*,'(" Time = ", I0, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
         else
            write (*,'(" Time = ", F5.2, "s")')  time
         endif
@@ -1209,7 +1209,7 @@ subroutine run_sed_mc()
   real :: n_phot_lim, time, tau
   real(kind=dp) :: x, y, z, u, v, w, nnfot2, lmin, lmax
   real(kind=dp), dimension(4) :: Stokes
-  integer :: time_1, time_2, time_RT, time_source_fct
+  integer(kind=8) :: time_1, time_2, time_RT, time_source_fct
   logical :: laffichage, lscatt_ray_tracing1_save, lscatt_ray_tracing2_save
   logical :: flag_star, flag_ISM, flag_scatt, lpacket_alive, lintersect, lcompute_dust_prop
 
