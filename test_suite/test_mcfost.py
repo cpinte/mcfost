@@ -807,10 +807,7 @@ def test_pinte2009_benchmark(tau, temp_tol, opt):
         if float(incl) < 80:
             assert np.all(abs(ratio - 1) < 0.25), f"SED differs from the reference codes at i = {incl} deg"
 
-    temperature = root_dir+"/data_th/Temperature_DA.fits.gz"
-    if not os.path.isfile(temperature):
-        temperature = root_dir+"/data_th/Temperature.fits.gz"
-    T = fits.getdata(temperature).astype(np.float64) # (z, r)
+    T = fits.getdata(root_dir+"/data_th/Temperature.fits.gz").astype(np.float64) # (z, r)
     grid = fits.getdata(root_dir+"/data_disk/grid.fits.gz")
     r = grid[0,0,0,:]
 

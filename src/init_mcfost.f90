@@ -148,7 +148,6 @@ subroutine set_default_variables()
   lProDiMo2mcfost=.false.
   lProDiMo2mcfost_test = .false.
   lforce_ProDiMo_PAH = .false.
-  lforce_diff_approx = .false.
   ldiff_approx_1D = .false.
   lgap_Gaussian=.false.
   lspot = .false.
@@ -702,9 +701,9 @@ subroutine initialisation_mcfost()
      case("-only_diff_approx")
         i_arg = i_arg+1
         lonly_diff_approx=.true.
-     case("-diff_approx")
+     case("-diff_approx") ! default since the 2D solver; kept for compatibility
         i_arg = i_arg+1
-        lforce_diff_approx=.true.
+        lapprox_diffusion = .true.
      case("-diff_approx_1D")
         i_arg = i_arg+1
         ldiff_approx_1D=.true.
@@ -2116,9 +2115,9 @@ subroutine display_help()
   write(*,*) " Options related to temperature equilibrium"
   write(*,*) "        : -no_T : skip temperature calculations, force ltemp to F"
   write(*,*) "        : -Tfile <file> : read a given temperature file"
-  write(*,*) "        : -diff_approx : enforce computation of T structure with diff approx."
+  write(*,*) "        : -diff_approx : diffusion approx. in the dark zone (default)"
   write(*,*) "        : -diff_approx_1D : 1+1D (vertical) diffusion approx. instead of the 2D (r,z) one"
-  write(*,*) "        : -no_diff_approx : compute T structure with only MC method"
+  write(*,*) "        : -no_diff_approx : no dark zone, T structure with only MC method"
   write(*,*) "        : -only_diff_approx : only compute the diffusion approx"
   write(*,*) "        : -mrw [gamma] : use Modified Random Walk for optically thick cells (gamma >= 2, default 5;"
   write(*,*) "                       with the frequency cutoff, gamma < gamma_cut acts as gamma_cut)"

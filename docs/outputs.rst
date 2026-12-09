@@ -9,9 +9,10 @@ A calculation in SED mode will create a direcatory named ``data_th`` with the fo
 -  A copy of the input parameter file. A new line will be added at the end of
    this file, recording any command line options given in the call to MCFOST.
 
--  ``Temperature.fits.gz`` (and ``Temperature_DA.fits.gz`` if diffusion
-   approximation is used) + additional temperature files of out-of-equilibrium grains are
-   present
+-  ``Temperature.fits.gz`` + additional temperature files of out-of-equilibrium grains are
+   present. In the optically thick "dark zone" of a 2D disc, the temperature is that of the
+   diffusion approximation (keyword ``DIFF_APPROX``; ``-no_diff_approx`` to compute the whole
+   structure with Monte Carlo)
 
 -  ``sublimation_mask.fits.gz`` and ``sublimation_radius.txt`` if dust
    sublimation is enabled: mask of the sublimated dust (1 = sublimated) for
