@@ -336,13 +336,16 @@ subroutine define_cylindrical_grid()
               tab_r(i) = (R0**puiss - (R0**puiss-(R0*delta_r)**puiss) &
                    *(2.0**(i-istart+1)-1.0)/(2.0**(n_rad_in_region+1)-1.0))**(1.0/puiss)
               !     tab_rcyl(i) = exp( 1.0/puiss * log(r_i + dr * (2.0**(i)-1.0) * fac) )
-              !if (tab_rcyl(i) - tab_rcyl(i-1) < 1.0d-15*tab_rcyl(i-1)) then
-              if (tab_r(i) - tab_r(i-1) < grid_prec*tab_r(i-1)) then
-                 call error("spatial grid resolution too high", &
-                      msg2="Differences between two cells are below double precision")
-              endif
            enddo
         endif
+        ! both subdivisions: the inner cells must stay resolved in double precision (with puiss = 0, the
+        ! check was missing and n_rad_in >~ 45 gave cells at R0, then an out-of-bounds index below)
+        do i=istart+1, istart + n_rad_in_region
+           if (tab_r(i) - tab_r(i-1) < grid_prec*tab_r(i-1)) then
+              call error("spatial grid resolution too high (reduce n_rad_in)", &
+                   msg2="Differences between two cells are below double precision")
+           endif
+        enddo
 
         ! Log grid after subdivision of the first cell
         do i=istart + n_rad_in_region+1, istart+n_rad_region
