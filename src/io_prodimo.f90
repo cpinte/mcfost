@@ -1587,7 +1587,7 @@ contains
     character(len=512) :: filename
 
     character(len=40) :: used_sha_id
-    character(len=8) :: used_mcfost_version
+    character(len=16) :: used_mcfost_version
     integer :: used_mcfost2ProDiMo_version
 
 

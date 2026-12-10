@@ -13,7 +13,9 @@ added.
 The file format changes slightly with different versions of MCFOST. The
 first line of the parameter file gives a version number that specifies
 how that file should be interpreted. MCFOST tries to remain compatible
-with old versions of the parameter files.
+with old versions of the parameter files. This version is that of the file format, not of the
+code release: since 2026.12.0, releases are numbered by date and still read and
+write parameter files of version 4.1.
 
 The following description of the many parameters is very very
 incomplete... See Pinte et al. 2006 for most of the relevant equations.
