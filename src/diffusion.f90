@@ -37,6 +37,9 @@ subroutine Temp_approx_diffusion()
 
   integer, parameter :: n_picard_max = 200
   real(kind=dp), parameter :: tol_T = 1.0e-6_dp
+  ! floor of E = T^4: T >= 1e-10 K, as in diffusion_coeff. The deferred correction of the radial fluxes
+  ! (diffusion_couplings) can make the right-hand side negative in extreme gradients, so E > 0 is not guaranteed
+  real(kind=dp), parameter :: E_min = 1.0e-40_dp
 
   real(kind=dp), dimension(:,:), allocatable :: E, D
   integer, dimension(n_rad) :: jtop
@@ -62,7 +65,7 @@ subroutine Temp_approx_diffusion()
      ! Diffusion coefficients at the current temperature (domain and its Dirichlet neighbours)
      do i=max(i1-1,1), min(i2+1,n_rad)
         do j=1,nz
-           D(i,j) = diffusion_coeff(cell_map(i,j,1), E(i,j)**0.25_dp)
+           D(i,j) = diffusion_coeff(cell_map(i,j,1), max(E(i,j),E_min)**0.25_dp)
         enddo
      enddo
 
@@ -74,7 +77,7 @@ subroutine Temp_approx_diffusion()
      do i=i1,i2
         do j=1,jtop(i)
            icell = cell_map(i,j,1)
-           T_new = E(i,j)**0.25_dp
+           T_new = max(E(i,j),E_min)**0.25_dp
            dT_max = max(dT_max, abs(T_new/Tdust(icell) - 1.0_dp))
            Tdust(icell) = real(T_new)
         enddo
@@ -146,6 +149,7 @@ subroutine solve_diffusion_2D(E, D, i1, i2, jtop, res_max, n_sweep)
   do n_sweep=1, n_sweep_max
      do isweep=0, i2-i1
         i = merge(i1+isweep, i2-isweep, mod(n_sweep,2)==1)
+        if (jtop(i) < 1) cycle   ! not reached while delta_cell_dark_zone >= 1 (cylindrical_grid.f90)
         do j=1,jtop(i)
            call diffusion_couplings(E, D, i, j, gm, gp, gr, grE)
            a(j) = -gm ; b(j) = gm + gp + gr ; rhs(j) = grE
