@@ -197,7 +197,7 @@ module escape
         integer :: ibar, n_cells_done, n_rays_shock(n_stars), n_rays_star(n_stars)
         integer :: i_star, icell_star, n_neighbours, iray
         real :: time_gradient, rand, rand2, rand3, rand4
-        integer :: count_start, count_end
+        integer(kind=8) :: count_start, count_end ! same kind as time_tick (mcfost_env)
         integer :: n_max_neighbours
         integer, allocatable :: cell_neighbours(:)
         logical :: lintersect
@@ -417,8 +417,7 @@ module escape
         integer :: i_star, icell_star
         logical :: lintersect_stars, lintersect
         real :: time_gradient
-        integer :: count_start, count_end
-
+        integer(kind=8) :: count_start, count_end ! same kind as time_tick (mcfost_env)
         if (lescape_prob) then
         !Using more rays if the escape mode is used to provide the full solution of the non-LTE problem.
             n_rayons = n_rayons_sob_step
@@ -647,9 +646,9 @@ module escape
         !-> overall the non-LTE loop
         real :: time_nlte, time_nlte_loop, time_nlte_cpu
         real :: cpu_time_begin, cpu_time_end, time_nlte_loop_cpu
-        integer :: count_start, count_end
+        integer(kind=8) :: count_start, count_end ! same kind as time_tick (mcfost_env)
         !-> for a single iteration
-        integer :: cstart_iter, cend_iter
+        integer(kind=8) :: cstart_iter, cend_iter
         real :: time_iteration, cpustart_iter, cpuend_iter, time_iter_avg
         integer :: ibar, n_cells_done
 

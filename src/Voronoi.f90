@@ -216,7 +216,8 @@ module Voronoi_grid
     real(kind=dp), dimension(:), allocatable :: x_tmp, y_tmp, z_tmp, h_tmp
     integer, dimension(:), allocatable :: SPH_id, SPH_original_id
     real :: time, mem
-    integer :: n_in, n_neighbours_tot, ierr, alloc_status, k, j, n, time1, time2, itime, i
+    integer :: n_in, n_neighbours_tot, ierr, alloc_status, k, j, n, itime, i
+    integer(kind=8) :: time1, time2 ! same kind as time_tick (count rate depends on the kind)
     integer :: icell, istar, n_sublimate, n_missing_cells, n_cells_per_cpu, nb_proc_voro
     real(kind=dp), dimension(:), allocatable :: V_tmp
     integer, dimension(:), allocatable :: first_neighbours,last_neighbours
@@ -628,7 +629,7 @@ module Voronoi_grid
     time=(time2 - time1)/real(time_tick)
     if (time > 60) then
        itime = int(time)
-       write (*,'(" Tesselation Time = ", I3, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
+       write (*,'(" Tesselation Time = ", I0, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
     else
        write (*,'(" Tesselation Time = ", F5.2, "s")')  time
     endif

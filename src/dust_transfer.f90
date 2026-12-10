@@ -314,7 +314,7 @@ subroutine init_dust_transfer()
 
         if (lonly_diff_approx) then
            call lect_temperature()
-           call Temp_approx_diffusion_vertical()
+           call compute_diffusion_approx()
            call diffusion_approx_nLTE_nRE()
            call timer_start(t_output)
            call ecriture_temperature(2)
@@ -426,6 +426,39 @@ end subroutine recompute_opacities
 
 !***********************************************************
 
+subroutine update_dark_zone()
+  ! Redefines the dark zone after a change of the dust density (physics iterations: hydrostatic
+  ! equilibrium, sublimation), with the same criterion as in init_dust_transfer
+  ! C. Pinte
+  ! 12/2026
+
+  implicit none
+
+  integer :: lambda, lambda_threshold, p_lambda
+
+  if (.not.(lapprox_diffusion .and. lcylindrical) .or. lspherical .or. l3D) return
+
+  lambda_threshold = n_lambda
+  do lambda=1,n_lambda
+     if (tab_lambda(lambda) > wl_seuil) then
+        lambda_threshold = lambda
+        exit
+     endif
+  enddo
+  p_lambda = merge(lambda_threshold, 1, l_p_lambda_is_lambda)
+  ! .false.: no error if the first radial cell becomes optically thick during the iterations (e.g. dust
+  ! re-condensing at the inner edge); the cells next to the inner edge of each region stay out of the
+  ! dark zone, and the diffusion domain starts at the third radial cell
+  call define_dark_zone(lambda_threshold,p_lambda,tau_dark_zone_eq_th,.false.)
+  write(*,'(" Dark zone updated: ", i0, " cells, radial cells ", i0, " to ", i0)') count(l_dark_zone), &
+       ri_in_dark_zone(1), ri_out_dark_zone(1)
+
+  return
+
+end subroutine update_dark_zone
+
+!***********************************************************
+
 subroutine update_thermal_emission_tables(n_photons_eq_th_ini)
   ! Rebuild the tables used to convert absorbed energy into temperature and to
   ! sample re-emission wavelengths (init_reemission), and the emission
@@ -487,7 +520,7 @@ subroutine dust_transfer_sub()
   implicit none
 
   integer :: iter, n_iter_max, icell, start_iter, latest_iter, n_tested, icell_max, max_i, max_j
-  logical :: lconverged, lphysics_iter, lupdate_hydro
+  logical :: lconverged, lphysics_iter, lupdate_hydro, lDA
   integer :: n_new_sublimated, n_recondensed, n_frozen, n_photons_eq_th_ini
   real :: max_dT_o_T, mean_dT_o_T, mean_precision, rel_diff
   real :: n_packets_cur, n_packets_prev, sigma_dT_o_T, effective_precision
@@ -562,6 +595,12 @@ subroutine dust_transfer_sub()
      physics_loop : do iter = start_iter, n_iter_max
         if (lphysics_iter) then
            call run_thermal_mc(lwrite_output=.false.)
+           ! diffusion approximation in the dark zone at each iteration: the hydrostatic and
+           ! sublimation updates use the temperature of the whole disc
+           if (lapprox_diffusion .and. l_is_dark_zone) then
+              call compute_diffusion_approx()
+              call diffusion_approx_nLTE_nRE()
+           endif
         else
            call run_thermal_mc()
         endif
@@ -704,6 +743,7 @@ subroutine dust_transfer_sub()
            endif
            if (lupdate_hydro .or. (n_new_sublimated + n_recondensed > 0)) then
               call recompute_opacities(ltemperature_step=.true.)
+              call update_dark_zone()
               call update_thermal_emission_tables(n_photons_eq_th_ini)
            endif
         endif
@@ -726,21 +766,16 @@ subroutine dust_transfer_sub()
      if (lphysics_iter) then
         if (lhydrostatic) call print_hydrostatic_scale_height()
         if (ldust_sublimation .and. (.not. lmcfost_lib)) call write_sublimation_mask(0)
+        lDA = lapprox_diffusion .and. l_is_dark_zone ! applied after each Monte Carlo step of the loop
         if (.not. lmcfost_lib) then
            call timer_start(t_output)
-           call ecriture_temperature(1)
+           call ecriture_temperature(merge(2, 1, lDA))
            call timer_stop(t_output)
            call timer_start(t_output)
            call ecriture_sed(1)
            call timer_stop(t_output)
         endif
         call reset_sed() ! for the next step
-        if (lapprox_diffusion .and. l_is_dark_zone .and. &
-           (lemission_mol .or. lprodimo .or. lML .or. lforce_diff_approx .or. lemission_atom)) then
-           call Temp_approx_diffusion_vertical()
-           call diffusion_approx_nLTE_nRE()
-           if (.not. lmcfost_lib) call ecriture_temperature(2)
-        endif
      endif
 
      if (allocated(Tdust_hydro_prev)) deallocate(Tdust_hydro_prev)
@@ -895,7 +930,7 @@ subroutine run_thermal_mc(lwrite_output)
 
   integer :: n_photons2, nnfot1_start, n_iter, itime, lambda
   real :: n_phot_lim, time
-  logical :: flag_em_nRE, laffichage, lwrite
+  logical :: flag_em_nRE, laffichage, lwrite, lDA
   real(kind=dp) :: n_phot_sed2
 
   lwrite = .true.
@@ -974,21 +1009,20 @@ subroutine run_thermal_mc(lwrite_output)
      if (.not.letape_th) exit
   enddo
 
+  ! diffusion approximation in the dark zone (cells at T_min in the Monte Carlo step)
+  lDA = lapprox_diffusion .and. l_is_dark_zone .and. lwrite
+  if (lDA) then
+     call compute_diffusion_approx()
+     call diffusion_approx_nLTE_nRE()
+  endif
+
   if ((.not. lmcfost_lib) .and. lwrite) then
      call timer_start(t_output)
-     call ecriture_temperature(1)
+     call ecriture_temperature(merge(2, 1, lDA))
      call timer_stop(t_output)
      call timer_start(t_output)
      call ecriture_sed(1)
      call timer_stop(t_output)
-  endif
-
-  if (lapprox_diffusion.and.l_is_dark_zone.and.&
-   (lemission_mol.or.lprodimo.or.lML.or.lforce_diff_approx.or.lemission_atom).and.lwrite) then
-     call Temp_approx_diffusion_vertical()
-     ! call Temp_approx_diffusion()
-     call diffusion_approx_nLTE_nRE()
-     if (.not. lmcfost_lib) call ecriture_temperature(2)
   endif
 
   ! Reset for the next step
@@ -1002,7 +1036,7 @@ subroutine run_thermal_mc(lwrite_output)
   endif
   if (time > 60) then
      itime = int(time)
-     write (*,'(" Temperature calculation complete in ", I3, "h", I3, "m", I3, "s")')  &
+     write (*,'(" Temperature calculation complete in ", I0, "h", I3, "m", I3, "s")')  &
           itime/3600, mod(itime/60,60), mod(itime,60)
   else
      itime = int(time)
@@ -1027,7 +1061,7 @@ subroutine run_image_mc()
   integer :: ibin, iaz, itime, i
   integer :: nnfot1_start, n_photons2
   real :: n_phot_lim, time
-  integer :: time_1, time_2, time_RT, time_source_fct
+  integer(kind=8) :: time_1, time_2, time_RT, time_source_fct
   logical :: laffichage
 
   time_source_fct = 0 ; time_RT = 0
@@ -1089,7 +1123,7 @@ subroutine run_image_mc()
      time=(time_end - time_begin)/real(time_tick)
      if (time > 60) then
         itime = int(time)
-        write (*,'(" Time = ", I3, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
+        write (*,'(" Time = ", I0, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
      else
         write (*,'(" Time = ", F5.2, "s")')  time
      endif
@@ -1141,7 +1175,7 @@ subroutine run_image_mc()
         time=(time_end - time_begin)/real(time_tick)
         if (time > 60) then
            itime = int(time)
-           write (*,'(" Time = ", I3, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
+           write (*,'(" Time = ", I0, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
         else
            write (*,'(" Time = ", F5.2, "s")')  time
         endif
@@ -1175,7 +1209,7 @@ subroutine run_sed_mc()
   real :: n_phot_lim, time, tau
   real(kind=dp) :: x, y, z, u, v, w, nnfot2, lmin, lmax
   real(kind=dp), dimension(4) :: Stokes
-  integer :: time_1, time_2, time_RT, time_source_fct
+  integer(kind=8) :: time_1, time_2, time_RT, time_source_fct
   logical :: laffichage, lscatt_ray_tracing1_save, lscatt_ray_tracing2_save
   logical :: flag_star, flag_ISM, flag_scatt, lpacket_alive, lintersect, lcompute_dust_prop
 

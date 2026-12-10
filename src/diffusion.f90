@@ -14,274 +14,83 @@ module diffusion
 
   contains
 
-subroutine setDiffusion_coeff(i)
-  ! Computes the diffusion coefficients for
-  ! the cells in the zone where the
-  ! diffusion approximation is used
-  ! C. Pinte
-  ! 15/02/07
+subroutine compute_diffusion_approx()
+  ! Temperature of the dark zone: 2D (r,z) diffusion approximation, started from the 1+1D
+  ! (vertical) solution; 1+1D only with -diff_approx_1D
 
-  integer, intent(in) :: i
-
-  real(kind=dp) :: cst_Dcoeff, wl, delta_wl, cst, cst_wl, coeff_exp, dB_dT, Temp, total_sum
-  integer :: j, k, lambda, icell, p_icell
-
-  real(kind=dp), parameter :: precision = 1.0e-1_dp ! Temperature variation beyond which the diffusion coefficient is updated
-  ! Setting it to 0 avoids a peculiar BUG
-
-  cst_Dcoeff = pi/(12.*sigma)
-
-  p_icell = icell1
-
-  do k=1,n_az
-     do j=j_start, nz
-        if (j==0) cycle
-        icell = cell_map(i,j,k)
-        if (lvariable_dust) p_icell = icell
-        !Temp=Tdust(i,j,k)
-        if (abs(DensE(i,j,k) - DensE_m1(i,j,k)) > precision * DensE_m1(i,j,k)) then
-           ! Update the coefficient
-       !    write(*,*) "update", i,j, DensE(i,j,k), DensE_m1(i,j,k)
-           Temp = DensE(i,j,k)**0.25
-
-           cst=thermal_const/Temp
-           total_sum=0.0_dp
-           do lambda=1, n_lambda
-              ! wavelength in metres
-              wl = tab_lambda(lambda)*1.e-6
-              delta_wl=tab_delta_lambda(lambda)*1.e-6
-              cst_wl=cst/wl
-              if (cst_wl < 200.0) then
-                 coeff_exp=exp(cst_wl)
-                 dB_dT = cst_wl*coeff_exp/((wl**5)*(coeff_exp-1.0)**2)
-              else
-                 dB_dT = 0.0_dp
-              endif
-              total_sum = total_sum + dB_dT/(kappa(p_icell,lambda) * kappa_factor(icell))  * delta_wl
-           enddo
-           ! kappa_R = 4.*sigma * Temp**3 / (pi * total_sum)
-           ! Dcoeff = c_light/(3kappa_R) car kappa volumique
-           Dcoeff(i,j,k) =  cst_Dcoeff * total_sum/Temp**3
-        endif
-     enddo
-  enddo
-
-  ! Boundary condition
-  Dcoeff(:,0,:) = Dcoeff(:,1,:)
+  call Temp_approx_diffusion_vertical()
+  if (.not.ldiff_approx_1D) call Temp_approx_diffusion()
 
   return
 
-end subroutine setDiffusion_coeff
+end subroutine compute_diffusion_approx
 
 !************************************************************
-
-subroutine setDiffusion_coeff0(i)
-  ! Computes the diffusion coefficients for
-  ! the cells in the zone where the
-  ! diffusion approximation is used
-  ! C. Pinte
-  ! 15/02/07
-
-
-  integer, intent(in) :: i
-
-  real(kind=dp) :: cst_Dcoeff, wl, delta_wl, cst, cst_wl, coeff_exp, dB_dT, Temp, total_sum
-  integer :: j, k, lambda, icell, p_icell
-
-  cst_Dcoeff = pi/(12.*sigma)
-
-  p_icell = icell1
-
-  do k=1,n_az
-     do j=j_start,nz
-        if (j==0) cycle
-        icell = cell_map(i,j,k)
-        if (lvariable_dust) p_icell = icell
-        Temp=Tdust(icell)
-        cst=thermal_const/Temp
-        total_sum=0.0_dp
-        do lambda=1, n_lambda
-           ! wavelength in metres
-           wl = tab_lambda(lambda)*1.e-6
-           delta_wl=tab_delta_lambda(lambda)*1.e-6
-           cst_wl=cst/wl
-           if (cst_wl < 200.0) then
-              coeff_exp=exp(cst_wl)
-              dB_dT = cst_wl*coeff_exp/((wl**5)*(coeff_exp-1.0)**2)
-           else
-              dB_dT = 0.0_dp
-           endif
-           total_sum = total_sum + dB_dT/(kappa(p_icell,lambda)*kappa_factor(icell)) * delta_wl
-        enddo
-        ! kappa_R = 4.*sigma * Temp**3 / (pi * total_sum)
-        ! Dcoeff = c_light/(3kappa_R) car kappa volumique
-        Dcoeff(i,j,k) =  cst_Dcoeff * total_sum/Temp**3
-     enddo
-  enddo
-
-  ! Boundary condition
-  ! Dcoeff(:,0,:) = Dcoeff(:,1,:)
-
-  return
-
-end subroutine setDiffusion_coeff0
-
-!************************************************************
-
-subroutine Temperature_to_DensE(ri)
-  ! Computes the energy density of cells from their
-  ! temperature
-  ! Converts the whole grid to have cells on the boundary
-  ! Executed only once, so no performance concern
-  ! C. Pinte
-  ! 15/02/07
-
-  integer, intent(in) :: ri
-
-  integer :: j, k, icell
-
-  do j=j_start,nz
-     if (j==0) cycle
-     do k=1,n_az
-        icell = cell_map(ri,j,k)
-        DensE(ri,j,k) =  Tdust(icell)**4 ! The constant does not matter here (4.*sigma/c)
-     enddo
-  enddo
-
-  ! Boundary condition: no flux at the mid-plane
-  DensE(ri,0,:) = DensE(ri,1,:)
-
-  DensE_m1(ri,:,:) = DensE(ri,:,:)
-
-  return
-
-end subroutine Temperature_to_DensE
-
-!************************************************************
-
-subroutine DensE_to_temperature()
-  ! Computes the temperature of cells in the diffusion zone
-  ! from their energy density
-  ! C. Pinte
-  ! 15/02/07
-
-  integer :: i, j, k
-
-  do k=1,n_az
-     do i=max(ri_in_dark_zone(k) -delta_cell_dark_zone,3), min(ri_out_dark_zone(k)+ delta_cell_dark_zone,n_rad-2)
-        do j=1,zj_sup_dark_zone(i,1) + delta_cell_dark_zone
-           Tdust(cell_map(i,j,k)) = DensE(i,j,k)**0.25
-        enddo !j
-     enddo !j
-  enddo !k
-  return
-
-end subroutine DensE_to_temperature
-
-!***********************************************************
-
-subroutine clean_temperature()
-  ! Set the temperature to Tmin in the dark zone
-  ! C. Pinte
-  ! 15/02/07
-
-  integer :: i, j, k
-
-  do k=1,n_az
-     do i=ri_in_dark_zone(k), ri_out_dark_zone(k)
-        do j=1,zj_sup_dark_zone(i,1)
-           Tdust(cell_map(i,j,k)) = T_min
-        enddo !j
-     enddo !j
-  enddo !k
-  return
-
-end subroutine clean_temperature
-
-!***********************************************************
 
 subroutine Temp_approx_diffusion()
-  ! Compute the temperature in the deep disk zones using
-  ! a diffusion equation (parabolic equation).
-  ! The diffusion coefficient depends on T, making this a nonlinear problem.
-  ! => solved with an explicit integration scheme: the steady-state solution
-  ! is the limit as t --> inf of the transient solution
-  ! C. Pinte
-  ! 15/02/07
+  ! Temperature of the dark zone from the 2D (r,z) diffusion approximation, started from the current
+  ! Tdust (the 1+1D solution): steady state of div(D grad E) = 0, with E = T^4 and the Rosseland
+  ! diffusion coefficient D(T) of each cell. Picard iterations on D, each with the linear solve of
+  ! solve_diffusion_2D. The cells around the domain keep their Monte Carlo temperature (Dirichlet).
+  ! Domain: the cells of the 1+1D solver (dark zone + delta_cell_dark_zone). 2D grids only (n_az = 1).
+  ! C. Pinte, 12/2026
 
-  real, dimension(n_cells) :: Temp0
-  real :: max_delta_E_r, stabilite, precision
-  integer :: n_iter, i
-  logical :: lconverged
+  integer, parameter :: n_picard_max = 200
+  real(kind=dp), parameter :: tol_T = 1.0e-6_dp
+  ! floor of E = T^4: T >= 1e-10 K, as in diffusion_coeff. The deferred correction of the radial fluxes
+  ! (diffusion_couplings) can make the right-hand side negative in extreme gradients, so E > 0 is not guaranteed
+  real(kind=dp), parameter :: E_min = 1.0e-40_dp
 
+  real(kind=dp), dimension(:,:), allocatable :: E, D
+  integer, dimension(n_rad) :: jtop
+  integer :: i1, i2, i, j, n_picard, n_sweep, n_tot, icell
+  real(kind=dp) :: res_max, dT_max, T_new
+
+  if (n_az > 1) call error("2D diffusion approximation: 2D grids only")
 
   write(*,*) "Computing 2D diffusion approx. in central parts of the disk"
 
-  ! To initialise the first loop iteration
-  lconverged=.false.
+  call diffusion_domain(i1, i2, jtop)
 
-  precision = 1.0e-6
-  stabilite=10.
-
-
-  Tdust_old = T_min
-  Temp0 = Tdust
-
-  do while (.not.lconverged)
-
-     ! Passage temperature -> densite d'energie
-     do i=1, n_rad
-        call temperature_to_DensE(i)
+  allocate(E(n_rad,nz), D(n_rad,nz))
+  do i=1,n_rad
+     do j=1,nz
+        E(i,j) = real(Tdust(cell_map(i,j,1)),kind=dp)**4
      enddo
-
-     ! Compute diffusion coefficients: boundary condition
-     do i=1,n_rad
-        call setDiffusion_coeff0(i)
-     enddo
-
-     if (stabilite < 0.01) then
-        write(*,*) "Error : diffusion approximation does not seem to converge"
-        write(*,*) "Exiting"
-        return
-     endif
-
-     ! Iterations
-     n_iter = 0
-     infinie : do
-        n_iter = n_iter + 1
-
-        ! One time step of the diffusion equation
-        call iter_Temp_approx_diffusion(stabilite,max_delta_E_r,lconverged)
-
-        !test divergence
-        if (.not.lconverged) then
-           stabilite = 0.5 * stabilite
-           precision = 0.1 * precision
-           Tdust = Temp0
-           Tdust_old = T_min
-           exit infinie
-        endif
-
-        ! This is wrong: temperature is undefined here
-!        Tdust_old = Tdust
-
-!        write(*,*) n_iter, max_delta_E_r, precision  !, maxval(DensE)
-
-        ! Test_convergence
-        if (max_delta_E_r < precision) exit infinie
-
-        ! Computes new diffusion coefficients for the next iteration
-        do i=1, n_rad
-           call setDiffusion_coeff(i)
-        enddo
-
-     enddo infinie
   enddo
 
-  ! Reppassage en temperature
-  call DensE_to_temperature()
+  n_tot = 0
+  dT_max = huge(1.0_dp)
+  picard : do n_picard=1, n_picard_max
+     ! Diffusion coefficients at the current temperature (domain and its Dirichlet neighbours)
+     do i=max(i1-1,1), min(i2+1,n_rad)
+        do j=1,nz
+           D(i,j) = diffusion_coeff(cell_map(i,j,1), max(E(i,j),E_min)**0.25_dp)
+        enddo
+     enddo
 
-  write(*,*) "Temperature computed with diffusion approximation using", n_iter," iterations"
+     call solve_diffusion_2D(E, D, i1, i2, jtop, res_max, n_sweep)
+     n_tot = n_tot + n_sweep
+
+     ! Change of temperature over this Picard iteration
+     dT_max = 0.0_dp
+     do i=i1,i2
+        do j=1,jtop(i)
+           icell = cell_map(i,j,1)
+           T_new = max(E(i,j),E_min)**0.25_dp
+           dT_max = max(dT_max, abs(T_new/Tdust(icell) - 1.0_dp))
+           Tdust(icell) = real(T_new)
+        enddo
+     enddo
+     write(*,*) "Picard iteration", n_picard, ":", n_sweep, "sweeps, residual", real(res_max), &
+          ", max dT/T", real(dT_max)
+     if (dT_max < tol_T) exit picard
+  enddo picard
+
+  if (dT_max >= tol_T) call warning("2D diffusion approximation: Picard iterations did not converge")
+  write(*,*) "Temperature computed with 2D diffusion approximation:", n_tot, "sweeps"
+
+  deallocate(E, D)
 
   return
 
@@ -289,311 +98,233 @@ end subroutine Temp_approx_diffusion
 
 !************************************************************
 
+subroutine diffusion_domain(i1, i2, jtop)
+  ! Cells of the diffusion approximation: radial indices i1 to i2, rows 1 to jtop(i) in each column
+  ! (dark zone + delta_cell_dark_zone cells, below the top row of the grid)
+
+  integer, intent(out) :: i1, i2
+  integer, dimension(n_rad), intent(out) :: jtop
+  integer :: i
+
+  i1 = max(ri_in_dark_zone(1) - delta_cell_dark_zone, 3)
+  i2 = min(ri_out_dark_zone(1) + delta_cell_dark_zone, n_rad-2)
+  jtop = 0
+  do i=i1,i2
+     jtop(i) = min(zj_sup_dark_zone(i,1) + delta_cell_dark_zone, nz-1)
+  enddo
+
+  return
+
+end subroutine diffusion_domain
+
+!************************************************************
+
+subroutine solve_diffusion_2D(E, D, i1, i2, jtop, res_max, n_sweep)
+  ! Steady state of div(D grad E) = 0 in the cells (i,j), i1 <= i <= i2, 1 <= j <= jtop(i), for a given D.
+  ! Finite volumes on the 2D cylindrical grid. A radial face couples a cell to every cell of the
+  ! neighbouring column that overlaps it in z (the rows of a flared grid are at different heights),
+  ! with the area 2 pi r_lim h_overlap; a vertical face couples it to the cells above and below, with
+  ! the area pi (r_lim(i)^2 - r_lim(i-1)^2). Face conductances: distances centre-face divided by D, in
+  ! series. Zero flux through the mid-plane; the other cells keep their value of E (Dirichlet).
+  ! Block Gauss-Seidel over the columns, each column solved exactly (tridiagonal), alternating the sweep
+  ! direction, stopped when the residual of the discrete equations, relative to the total conductance
+  ! times E, is below tol_res.
+  ! E: initial guess in the domain, boundary values outside; solution on output.
+
+  real(kind=dp), dimension(n_rad,nz), intent(inout) :: E
+  real(kind=dp), dimension(n_rad,nz), intent(in) :: D
+  integer, intent(in) :: i1, i2
+  integer, dimension(n_rad), intent(in) :: jtop
+  real(kind=dp), intent(out) :: res_max
+  integer, intent(out) :: n_sweep
+
+  integer, parameter :: n_sweep_max = 200000
+  real(kind=dp), parameter :: tol_res = 1.0e-9_dp
+
+  real(kind=dp), dimension(nz) :: a, b, c, rhs, cp, dp_, x
+  real(kind=dp) :: gm, gp, gr, grE, m
+  integer :: i, j, isweep
+
+  res_max = huge(1.0_dp)
+  do n_sweep=1, n_sweep_max
+     do isweep=0, i2-i1
+        i = merge(i1+isweep, i2-isweep, mod(n_sweep,2)==1)
+        if (jtop(i) < 1) cycle   ! not reached while delta_cell_dark_zone >= 1 (cylindrical_grid.f90)
+        do j=1,jtop(i)
+           call diffusion_couplings(E, D, i, j, gm, gp, gr, grE)
+           a(j) = -gm ; b(j) = gm + gp + gr ; rhs(j) = grE
+           if (j < jtop(i)) then
+              c(j) = -gp
+           else
+              c(j) = 0.0_dp ; rhs(j) = rhs(j) + gp * E(i,j+1) ! Dirichlet
+           endif
+        enddo
+        ! Thomas algorithm (a(1) = 0: zero flux through the mid-plane)
+        cp(1) = c(1)/b(1) ; dp_(1) = rhs(1)/b(1)
+        do j=2,jtop(i)
+           m = b(j) - a(j)*cp(j-1)
+           cp(j) = c(j)/m
+           dp_(j) = (rhs(j) - a(j)*dp_(j-1))/m
+        enddo
+        x(jtop(i)) = dp_(jtop(i))
+        do j=jtop(i)-1,1,-1
+           x(j) = dp_(j) - cp(j)*x(j+1)
+        enddo
+        E(i,1:jtop(i)) = x(1:jtop(i))
+     enddo
+
+     ! Residual of the discrete equations
+     if (mod(n_sweep,20) == 0) then
+        res_max = 0.0_dp
+        do i=i1,i2
+           do j=1,jtop(i)
+              call diffusion_couplings(E, D, i, j, gm, gp, gr, grE)
+              res_max = max(res_max, abs(gm*E(i,max(j-1,1)) + gp*E(i,j+1) + grE - (gm+gp+gr)*E(i,j)) / &
+                   ((gm+gp+gr)*E(i,j)))
+           enddo
+        enddo
+        if (res_max < tol_res) return
+     endif
+  enddo
+  n_sweep = n_sweep_max
+  call warning("2D diffusion approximation: linear solve did not converge")
+
+  return
+
+end subroutine solve_diffusion_2D
+
+!************************************************************
+
+subroutine diffusion_couplings(E, D, i, j, gm, gp, gr, grE)
+  ! Face conductances of cell (i,j) of a 2D cylindrical grid: to the cells below (gm, 0 for j = 1:
+  ! zero flux through the mid-plane) and above (gp) in the same column, and the sum over the cells of
+  ! the columns i-1 and i+1 that overlap it in z (gr), with the sum of conductance x E of these cells
+  ! (grE). In a flared grid, the two cells of a radial face have their centres at different heights:
+  ! E of each cell is extrapolated to the middle of the overlap with its vertical gradient (deferred
+  ! correction, included in grE), so that the radial flux does not pick up the vertical gradient.
+
+  real(kind=dp), dimension(n_rad,nz), intent(in) :: E, D
+  integer, intent(in) :: i, j
+  real(kind=dp), intent(out) :: gm, gp, gr, grE
+
+  real(kind=dp) :: area_z, h, zl, zu, rf, ov, g, zm, dEdz_ij
+  integer :: ip, jp
+
+  area_z = pi * (r_lim(i)**2 - r_lim(i-1)**2)
+  h = cell_height(i,1)
+  gm = 0.0_dp
+  if (j > 1) gm = area_z / (0.5_dp*h/D(i,j) + 0.5_dp*h/D(i,j-1))
+  gp = area_z / (0.5_dp*h/D(i,j) + 0.5_dp*h/D(i,j+1))
+
+  dEdz_ij = dE_dz(E, i, j)
+  gr = 0.0_dp ; grE = 0.0_dp
+  zl = z_lim(i,j) ; zu = z_lim(i,j+1)
+  do ip=i-1,i+1,2
+     rf = r_lim(min(i,ip))
+     do jp=max(int(zl/cell_height(ip,1))+1, 1), min(int(zu/cell_height(ip,1))+1, nz)
+        ov = min(zu, z_lim(ip,jp+1)) - max(zl, z_lim(ip,jp))
+        if (ov <= 0.0_dp) cycle
+        zm = max(zl, z_lim(ip,jp)) + 0.5_dp*ov
+        g = 2.0_dp*pi*rf*ov / (abs(rf - r_grid(cell_map(i,j,1)))/D(i,j) + abs(r_grid(cell_map(ip,jp,1)) - rf)/D(ip,jp))
+        gr = gr + g
+        grE = grE + g * (E(ip,jp) + dE_dz(E, ip, jp) * (zm - z_grid(cell_map(ip,jp,1))) &
+             - dEdz_ij * (zm - z_grid(cell_map(i,j,1))))
+     enddo
+  enddo
+
+  return
+
+end subroutine diffusion_couplings
+
+!************************************************************
+
+real(kind=dp) function dE_dz(E, i, j)
+  ! Vertical gradient of E in cell (i,j): centred difference, mirror at the mid-plane, one-sided at the top
+
+  real(kind=dp), dimension(n_rad,nz), intent(in) :: E
+  integer, intent(in) :: i, j
+
+  if (j == 1) then
+     dE_dz = (E(i,2) - E(i,1)) / (z_grid(cell_map(i,2,1)) + z_grid(cell_map(i,1,1)))
+  else if (j == nz) then
+     dE_dz = (E(i,nz) - E(i,nz-1)) / (z_grid(cell_map(i,nz,1)) - z_grid(cell_map(i,nz-1,1)))
+  else
+     dE_dz = (E(i,j+1) - E(i,j-1)) / (z_grid(cell_map(i,j+1,1)) - z_grid(cell_map(i,j-1,1)))
+  endif
+
+  return
+
+end function dE_dz
+
+!************************************************************
+
+function diffusion_coeff(icell, Temp)
+  ! Rosseland diffusion coefficient of a cell, D = 1 / (3 chi_R), with
+  ! 1/chi_R = sum(dB/dT / kappa dlambda) / sum(dB/dT dlambda) on the wavelength grid
+  ! (the ratio of the two sums is exact for a grey opacity). Units of 1/kappa.
+
+  integer, intent(in) :: icell
+  real(kind=dp), intent(in) :: Temp
+  real(kind=dp) :: diffusion_coeff
+
+  real(kind=dp) :: wl, x, coeff_exp, dB_dT, sum_k, sum_B
+  integer :: lambda, p_icell
+
+  p_icell = icell1
+  if (lvariable_dust) p_icell = icell
+
+  sum_k = 0.0_dp ; sum_B = 0.0_dp
+  do lambda=1, n_lambda
+     wl = tab_lambda(lambda)*1.e-6_dp
+     x = thermal_const/(max(Temp, 1.0e-10_dp)*wl) ! T <= 0: x > 200 everywhere, low-temperature limit below
+     if (x < 200.0_dp) then
+        coeff_exp = exp(x)
+        dB_dT = x*coeff_exp/((wl**5)*(coeff_exp-1.0_dp)**2) * tab_delta_lambda(lambda) ! up to a constant
+        sum_B = sum_B + dB_dT
+        sum_k = sum_k + dB_dT/(kappa(p_icell,lambda)*kappa_factor(icell))
+     endif
+  enddo
+  if (sum_B > 0.0_dp) then
+     diffusion_coeff = sum_k/(3.0_dp*sum_B)
+  else ! T too low for the wavelength grid (x > 200 everywhere): opacity at the longest wavelength
+     diffusion_coeff = 1.0_dp/(3.0_dp*kappa(p_icell,n_lambda)*kappa_factor(icell))
+  endif
+
+  return
+
+end function diffusion_coeff
+
+!************************************************************
+
 subroutine Temp_approx_diffusion_vertical()
-  ! Compute the temperature in the deep disk zones using
-  ! a diffusion equation (parabolic equation).
-  ! The diffusion coefficient depends on T, making this a nonlinear problem.
-  ! => solved with an explicit integration scheme: the steady-state solution
-  ! is the limit as t --> inf of the transient solution
+  ! Temperature of the dark zone from the 1+1D vertical diffusion approximation.
+  ! In each column, the steady state of d/dz(D dE/dz) = 0 with zero flux through the mid-plane
+  ! and no sources is D dE/dz = 0: the column is isothermal at the temperature of the first cell
+  ! above the domain (Monte Carlo temperature). It is set directly, for any D(T).
+  ! Domain: dark zone + delta_cell_dark_zone cells, as in the 2D solver.
   ! C. Pinte
-  ! 15/02/07
 
-  real :: max_delta_E_r, stabilite, precision
-  integer :: n_iter, i, k
-  logical :: lconverged
-
+  integer :: i, j, i1, i2
+  integer, dimension(n_rad) :: jtop
+  real :: T_b
 
   write(*,*) "Computing 1+1D diffusion approx. in central parts of the disk"
 
-  call clean_temperature()
-
-  ! To initialise the first loop iteration
-  !-- Tdust_old = T_min
-  !-- Temp0 = Tdust
-
-  k=1 ! variable azimuth
-  !$omp parallel &
-  !$omp default(none) &
-  !$omp shared(k,ri_in_dark_zone,ri_out_dark_zone,n_rad) &
-  !$omp private(i,lconverged,n_iter,precision,stabilite,max_delta_E_r)
-  !$omp do schedule(dynamic,1)
-  do i=max(ri_in_dark_zone(k) - delta_cell_dark_zone,3) , min(ri_out_dark_zone(k) + delta_cell_dark_zone,n_rad-2)
-
-     lconverged=.false.
-     precision = 1.0e-6
-     stabilite=2.
-
-     !-- do while (.not.lconverged)
-        ! Passage temperature -> densite d'energie
-        call temperature_to_DensE(i)
-
-        ! Compute diffusion coefficients: boundary condition
-        call setDiffusion_coeff0(i)
-
-        if (stabilite < 0.01) call error("diffusion approximation does not seem to converge")
-
-        ! Iterations
-        n_iter = 0
-        infinie : do
-           n_iter = n_iter + 1
-
-           ! One time step of the diffusion equation
-           call iter_Temp_approx_diffusion_vertical(i,stabilite,max_delta_E_r,lconverged)
-
-           !test divergence
-          !-- if (.not.lconverged) then
-          !--    stabilite = 0.5 * stabilite
-          !--    precision = 0.1 * precision
-          !--    Tdust(i,:,:) = Temp0(i,:,:)
-          !--    Tdust_old = T_min
-          !--    exit infinie
-          !-- endif
-
-!           write(*,*) n_iter, max_delta_E_r, precision  !, maxval(DensE)
-
-           ! Test_convergence
-           if (max_delta_E_r < precision) exit infinie
-
-           ! Computes new diffusion coefficients for the next iteration
-           call setDiffusion_coeff(i)
-
-        enddo infinie
-     !-- enddo
-     write(*,*) "Radius", i  ,"/", ri_out_dark_zone(k) + delta_cell_dark_zone, "   T computed using", n_iter," iterations"
-  enddo !i
-  !$omp end do
-  !$omp end parallel
+  call diffusion_domain(i1, i2, jtop)
+  do i=i1,i2
+     T_b = Tdust(cell_map(i,jtop(i)+1,1))
+     do j=1,jtop(i)
+        Tdust(cell_map(i,j,1)) = T_b
+     enddo
+  enddo
 
   write(*,*) "Done"
-
-  ! Reppassage en temperature
-  call DensE_to_temperature()
 
   return
 
 end subroutine Temp_approx_diffusion_vertical
 
 !***********************************************************
-
-subroutine iter_Temp_approx_diffusion(stabilite,max_delta_E_r,lconverge)
-  ! Performs one iteration of the explicit integration scheme
-  ! of the diffusion equation on the cell energy density
-  ! ie: one time step of the non-stationary equation
-  ! C. Pinte
-  ! 15/02/07
-
-  real, intent(in) :: stabilite
-  real, intent(out) :: max_delta_E_r
-  logical, intent(out) :: lconverge
-
-  real(kind=dp) :: dt, dE_dr_m1, dE_dr_p1, d2E_dr2, d2E_dz2
-  real(kind=dp) :: D_Laplacien_E, dr, dz, delta_E, delta_E_r
-  real(kind=dp), dimension(n_rad,nz,n_az) :: tab_dt
-  integer :: i,j,k
-
-  lconverge = .true.
-
-  ! Determination du pas de temps pour respecter le critere de stabilite
-
-  ! pas de temps pour chacune des cellules
-  tab_dt = huge_dp ! pour ne pas selectionner les cellules hors zone de diff
-  do k=1, n_az
-     do i=max(ri_in_dark_zone(k) -delta_cell_dark_zone,3), min(ri_out_dark_zone(k)+ delta_cell_dark_zone,n_rad-2)
-        do j=1, zj_sup_dark_zone(i,k) + delta_cell_dark_zone
-           dr = r_grid(cell_map(i,j,1))-r_grid(cell_map(i-1,j,1))
-           dz = cell_height(i,j)
-           ! tab_dt(i,j,k) = min(dr,dz)**2/Dcoeff(i,j,k)
-           tab_dt(i,j,k) = 1.0_dp/(Dcoeff(i,j,k)*(1.0_dp/dr**2 + 1.0_dp/dz**2))
-        enddo !j
-     enddo !i
-  enddo !k
-
-  ! We take the minimum + a safety factor
-  dt = stabilite * 0.5 * minval(tab_dt)
-
- ! write(*,*) "dt", dt
-
-  ! Saves the energy density
-  DensE_m1 = DensE
-
-  ! Loop over the cells in the diffusion zone
-  max_delta_E_r = 0.0
-
-  ! TODO : Cross loop at each iteration to better smooth the noise ??
-
-
-  do k=1, n_az
-     !$omp parallel &
-     !$omp default(none) &
-     !$omp private(i,j,dE_dr_m1,dE_dr_p1,d2E_dr2,delta_E_r,D_Laplacien_E,delta_E,d2E_dz2) &
-     !$omp shared(DensE_m1,r_grid,z_grid,Dcoeff,ri_in_dark_zone,ri_out_dark_zone,zj_sup_dark_zone,max_delta_E_r) &
-     !$omp shared(DensE,dt,cell_height,k,n_rad,cell_map)
-     !$omp do schedule(dynamic,10)
-     do i=max(ri_in_dark_zone(k) -delta_cell_dark_zone,3), min(ri_out_dark_zone(k)+ delta_cell_dark_zone,n_rad-2)
-        do j=1, zj_sup_dark_zone(i,k) + delta_cell_dark_zone
-
-           ! Computes the Laplacian in cylindrical coordinates
-           ! Warning: D enters the Laplacian since it depends on the position
-           ! Only works in 2D for now
-           dE_dr_m1 = (DensE_m1(i,j,k) - DensE_m1(i-1,j,k))/(r_grid(cell_map(i,j,k))-r_grid(cell_map(i-1,j,k)))
-           dE_dr_p1 = (DensE_m1(i+1,j,k) - DensE_m1(i,j,k))/(r_grid(cell_map(i+1,j,k))-r_grid(cell_map(i,j,k)))
-
-           !    frac=(log(r_lim(i))-log(r_grid(i)))/(log(r_grid(i+1))-log(r_grid(i)))
-           !    Dcoeff_p=exp(log(Dcoeff(i,j,k))*frac+log(Dcoeff(i+1,j,k))*(1.0_dp-frac))
-
-           !   frac=(log(r_lim(i-1))-log(r_grid(i-1)))/(log(r_grid(i))-log(r_grid(i-1)))
-           !   Dcoeff_m=exp(log(Dcoeff(i-1,j,k))*frac+log(Dcoeff(i,j,k))*(1.0_dp-frac))
-
-
-           !Dcoeff_p = 0.5_dp * (Dcoeff(i,j,k) + Dcoeff(i+1,j,k))
-           !Dcoeff_m = 0.5_dp * (Dcoeff(i,j,k) + Dcoeff(i-1,j,k))
-
-           !Dcoeff_p = 0.5_dp * (Dcoeff(i,j,k) + interp(Dcoeff(i+1,:,k),z_grid(i+1,:),z_grid(i,j)))
-           !Dcoeff_m = 0.5_dp * (Dcoeff(i,j,k) + interp(Dcoeff(i-1,:,k),z_grid(i-1,:),z_grid(i,j)))
-
-           !d2E_dr2  = (dE_dr_p1*Dcoeff_p  - dE_dr_m1*Dcoeff_m) / (2._dp*(r_grid(i+1,j)-r_grid(i-1,j)))
-
-           d2E_dr2  =  Dcoeff(i,j,k) * (dE_dr_p1 - dE_dr_m1) /(2._dp*(r_grid(cell_map(i+1,j,k))-r_grid(cell_map(i-1,j,k))))
-
-           !Dcoeff_p = 0.5_dp * (Dcoeff(i,j,k) + Dcoeff(i,j+1,k))
-           !Dcoeff_m = 0.5_dp * (Dcoeff(i,j,k) + Dcoeff(i-1,j-1,k))
-
-           !dE_dz_p1 = (DensE_m1(i,j+1,k) - DensE_m1(i,j,k))
-           !dE_dz_m1 = (DensE_m1(i,j,k) - DensE_m1(i,j-1,k))
-
-           !d2E_dz2  = (dE_dz_p1*Dcoeff_p - dE_dz_m1*Dcoeff_m) / (2.0_dp * cell_height(i)**2)
-
-           d2E_dz2  =   Dcoeff(i,j,k) * (DensE_m1(i,j+1,k) + DensE_m1(i,j-1,k) - 2.0 * DensE(i,j,k)) / (2.0 * cell_height(i,j)**2)
-
-
-           ! Laplacien
-           D_Laplacien_E = d2E_dr2 + d2E_dz2
-
-           ! We advance by one time step
-           delta_E =  D_Laplacien_E * dt
-
-           DensE(i,j,k) = DensE_m1(i,j,k) + delta_E
-
-           if (DensE(i,j,k) < 0.) write(*,*) DensE(i,j,k), DensE_m1(i,j,k), delta_E
-
-           ! Relative energy density increase
-           delta_E_r = delta_E/DensE(i,j,k)
-           if (delta_E_r > max_delta_E_r) max_delta_E_r = delta_E_r
-        enddo !j
-     enddo !i
-     !$omp end do
-     !$omp end parallel
-  enddo !k
-
-  ! Boundary condition: no flux at the mid-plane
-  DensE(:,0,:) = DensE(:,1,:)
-
-
-  if (maxval(DensE) > 1.0e30) then
-     write(*,*) "Diffusion approximation is diverging"
-     write(*,*) "Reducing time step"
-     lconverge = .false.
-  endif
-
-  return
-
-end subroutine iter_Temp_approx_diffusion
-
-!************************************************************
-
-subroutine iter_Temp_approx_diffusion_vertical(ri,stabilite,max_delta_E_r,lconverge)
-  ! Performs one iteration of the explicit integration scheme
-  ! of the diffusion equation on the cell energy density
-  ! ie: one time step of the non-stationary equation
-  ! C. Pinte
-  ! 15/02/07
-
-  integer, intent(in) :: ri
-  real, intent(in) :: stabilite
-  real, intent(out) :: max_delta_E_r
-  logical, intent(out) :: lconverge
-
-  real(kind=dp) :: dt, dE_dz_m1, dE_dz_p1, d2E_dz2
-  real(kind=dp) :: D_Laplacien_E, dz, delta_E, delta_E_r
-  real(kind=dp), dimension(nz) :: tab_dt
-  integer :: j,k
-
-  lconverge = .true.
-  k=1
-
-  ! Determination du pas de temps pour respecter le critere de stabilite
-
-  ! pas de temps pour chacune des cellules
-  tab_dt = huge_dp ! pour ne pas selectionner les cellules hors zone de diff
-  do j=1, zj_sup_dark_zone(ri,k) + delta_cell_dark_zone
-     dz = cell_height(ri,j)
-     tab_dt(j) = dz**2/Dcoeff(ri,j,k)
-  enddo !j
-
-  ! We take the minimum + a safety factor
-  dt = stabilite * 0.5 * minval(tab_dt)
-
-
-!  write(*,*) "dt", dt
-
-
-  ! Saves the energy density
-  DensE_m1(ri,:,:) = DensE(ri,:,:)
-
-  ! Loop over the cells in the diffusion zone
-  max_delta_E_r = 0.0
-
-  do j=1, zj_sup_dark_zone(ri,k) + delta_cell_dark_zone
-
-     dE_dz_p1 = (DensE_m1(ri,j+1,k) - DensE_m1(ri,j,k))
-     dE_dz_m1 = (DensE_m1(ri,j,k) - DensE_m1(ri,j-1,k))
-
-
-     ! It makes things unstable
-    ! Dcoeff_p = 0.5_dp * (Dcoeff(ri,j,k) + Dcoeff(ri,j+1,k))
-    ! Dcoeff_m = 0.5_dp * (Dcoeff(ri,j,k) + Dcoeff(ri-1,j-1,k))
-     ! Plus stable
-  !   Dcoeff_p = Dcoeff(ri,j,k)
-  !   Dcoeff_m =  Dcoeff(ri,j,k)
-  !   d2E_dz2  = (dE_dz_p1*Dcoeff_p - dE_dz_m1*Dcoeff_m) / (2.0_dp * cell_height(ri)**2)
-
-     d2E_dz2  =  Dcoeff(ri,j,k) * (dE_dz_p1 - dE_dz_m1) / (2.0_dp * cell_height(ri,j)**2)
-
-
-  !   write(*,*) "****"
-  !   write(*,*) dE_dz_p1, dE_dz_m1
-  !   write(*,*) Dcoeff_p, Dcoeff_m
-  !   write(*,*) j, dE_dz_p1*Dcoeff_p - dE_dz_m1*Dcoeff_m, dE_dz_p1*Dcoeff_p
-
-     ! Laplacien
-     D_Laplacien_E =  d2E_dz2
-
-     ! We advance by one time step
-     delta_E =  D_Laplacien_E * dt
-
-   !  write(*,*) "DeltaE", j, delta_E
-
-     DensE(ri,j,k) = DensE_m1(ri,j,k) + delta_E
-
-     ! Relative energy density increase
-     delta_E_r = delta_E/DensE(ri,j,k)
-     if (delta_E_r > max_delta_E_r) max_delta_E_r = delta_E_r
-  enddo !j
-
-  ! Boundary condition: no flux at the mid-plane
-  DensE(ri,0,:) = DensE(ri,1,:)
-
-  if (maxval(DensE) > 1.0e30) then
-     write(*,*) "Diffusion approximation is diverging"
-     write(*,*) "Reducing time step"
-     lconverge = .false.
-  endif
-
-  return
-
-end subroutine iter_Temp_approx_diffusion_vertical
-
-!************************************************************
 
 subroutine diffusion_approx_nLTE_nRE()
 
@@ -602,7 +333,7 @@ subroutine diffusion_approx_nLTE_nRE()
   if (lRE_nLTE) then
      do k=1,n_az
         do i=ri_in_dark_zone(k), ri_out_dark_zone(k)
-           do j=1,zj_sup_dark_zone(i,1)
+           do j=1,zj_sup_dark_zone(i,k)
               icell = cell_map(i,j,k)
               Tdust_1grain(:,icell) = Tdust(icell)
            enddo !j
@@ -613,7 +344,7 @@ subroutine diffusion_approx_nLTE_nRE()
   if (lnRE) then
       do k=1,n_az
         do i=ri_in_dark_zone(k), ri_out_dark_zone(k)
-           do j=1,zj_sup_dark_zone(i,1)
+           do j=1,zj_sup_dark_zone(i,k)
               icell = cell_map(i,j,k)
               Tdust_1grain_nRE(:,icell) = Tdust(icell)
               l_RE(:,icell) = .true.

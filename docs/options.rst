@@ -107,15 +107,28 @@ desired azimuth in the map. 0 means the planet will be along the model x axis. P
 Options related to temperature equilibrium
 ``-no_T``: skip temperature calculations, force ltemp to F
 
-``-diff_approx``: enforce computation of T structure with diff approx.
+``-diff_approx``: diffusion approximation in the dark zone of a 2D disc (default; kept for compatibility)
 
-``-no_diff_approx``: compute T structure with only MC method
+``-diff_approx_1D``: 1+1D (vertical) diffusion approximation instead of the 2D (r,z) one
 
-``-only_diff_approx``: only compute the diffusion approx
+``-no_diff_approx``: no dark zone, compute T structure with only MC method
+
+``-only_diff_approx``: only compute the diffusion approx, from the temperature file (-Tfile)
 
 ``-tau_dark_zone_obs <tau_dark_zone>`` (default : 100)
 
-``-tau_dark_zone_eq_th <tau_dark_zone>`` (default : 1500)
+``-tau_dark_zone_eq_th <tau_dark_zone>``: optical depth at 0.81 micron of the edge of the dark zone (default : 5000)
+
+``-mrw [gamma]``: Modified Random Walk in optically thick cells during the temperature calculation (default, all
+grid types): packets cross a sphere of gamma mean free
+paths (default 5, gamma >= 2) in one step, with an exact exit law and a frequency cutoff (only the wavelengths
+at which the sphere is optically thick walk). Only for grains in LTE (off with nRE or non-LTE grains)
+
+``-no_mrw``: standard Monte Carlo everywhere
+
+``-mrw_gamma_cut <gamma_cut>``: optical depth of the sphere above which a wavelength walks (default : 5)
+
+``-mrw_no_cutoff``: all wavelengths walk (no frequency cutoff)
 
 ``-origin``: save origin of packets received the interest bin
 

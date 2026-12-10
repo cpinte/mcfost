@@ -2573,11 +2573,8 @@ subroutine ecriture_temperature(iTemperature)
 
 
   if (lRE_LTE) then
-     if (iTemperature == 2) then
-        filename = "!"//trim(data_dir)//"/Temperature_DA.fits.gz" ! "!" to overwrite file if computing diffusion approx twice
-     else
-        filename = "!"//trim(data_dir)//"/Temperature.fits.gz"
-     endif
+     ! "!" to overwrite: written again after the diffusion approximation, or by -only_diff_approx
+     filename = "!"//trim(data_dir)//"/Temperature.fits.gz"
      !  Get an unused Logical Unit Number to use to open the FITS file.
      status=0
      call ftgiou (unit,status)
@@ -2614,6 +2611,7 @@ subroutine ecriture_temperature(iTemperature)
      !  Write the required header keywords.
      call ftphpr(unit,simple,bitpix,naxis,naxes,0,1,extend,status)
      !call ftphps(unit,simple,bitpix,naxis,naxes,status)
+     call ftpkyl(unit,'DIFF_APPROX',iTemperature == 2,'dark zone from the diffusion approx.',status)
 
      !  Write the array to the FITS file.
      group=1
@@ -2631,11 +2629,7 @@ subroutine ecriture_temperature(iTemperature)
   endif
 
   if (lRE_nLTE) then
-     if (iTemperature == 2) then
-        filename = "!"//trim(data_dir)//"/Temperature_nLTE_DA.fits.gz" ! "!" to overwrite file if computing diffusion approx twice
-     else
-        filename = trim(data_dir)//"/Temperature_nLTE.fits.gz"
-     endif
+     filename = "!"//trim(data_dir)//"/Temperature_nLTE.fits.gz"
 
      !  Get an unused Logical Unit Number to use to open the FITS file.
      status=0
@@ -2693,11 +2687,7 @@ subroutine ecriture_temperature(iTemperature)
   endif
 
   if (lnRE) then
-     if (iTemperature == 2) then
-        filename = "!"//trim(data_dir)//"/Temperature_nRE_DA.fits.gz" ! "!" to overwrite file if computing diffusion approx twice
-     else
-        filename = trim(data_dir)//"/Temperature_nRE.fits.gz"
-     endif
+     filename = "!"//trim(data_dir)//"/Temperature_nRE.fits.gz"
 
      !  Get an unused Logical Unit Number to use to open the FITS file.
      status=0

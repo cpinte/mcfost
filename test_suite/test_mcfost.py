@@ -807,10 +807,7 @@ def test_pinte2009_benchmark(tau, temp_tol, opt):
         if float(incl) < 80:
             assert np.all(abs(ratio - 1) < 0.25), f"SED differs from the reference codes at i = {incl} deg"
 
-    temperature = root_dir+"/data_th/Temperature_DA.fits.gz"
-    if not os.path.isfile(temperature):
-        temperature = root_dir+"/data_th/Temperature.fits.gz"
-    T = fits.getdata(temperature).astype(np.float64) # (z, r)
+    T = fits.getdata(root_dir+"/data_th/Temperature.fits.gz").astype(np.float64) # (z, r)
     grid = fits.getdata(root_dir+"/data_disk/grid.fits.gz")
     r = grid[0,0,0,:]
 
@@ -820,6 +817,11 @@ def test_pinte2009_benchmark(tau, temp_tol, opt):
                            ("MCFOST 2009", "mcfost/tau="+tau+"_aniso/T/Radial_temp_tau="+tau+".txt")]:
         ref = np.loadtxt(results+"/"+filename, comments="#")
         ref = ref[(ref[:,0] >= r.min()) & (ref[:,0] <= r.max())] # some codes extend beyond the disc
+        if code == "MCFOST 2009" and opt == "-diff_approx":
+            # MCFOST 2009 used the 1+1D (vertical) diffusion approximation, which has no radial
+            # transport and is too cold just behind the inner rim (25-34 % below the 2D solution at
+            # 0.108-0.119 au, which agrees with MCMax and TORUS there)
+            ref = ref[ref[:,0] >= 0.13]
         ratio = np.interp(np.log(ref[:,0]), np.log(r), T[0,:]) / ref[:,1]
         print(code, "midplane temperature ratio:", ratio.min(), ratio.max())
         assert np.all(abs(ratio - 1) < temp_tol), f"midplane temperature differs from {code}"
@@ -1182,6 +1184,35 @@ def test_sublimation_hydrostatic():
     assert first_line("Reading sublimation file") < first_line("Restoring hydrostatic density") \
         < first_line("Reading sublimation mask")
     assert os.path.isfile(output_file(root_dir+"/data_1.0/RT.fits.gz"))
+
+
+def test_hydrostatic_dark_zone():
+    # Hydrostatic equilibrium with a dark zone (ref4.1_hydrostatic, 1e-2 Msun of dust smaller than
+    # 1 micron): the diffusion approximation is applied after each Monte Carlo step, the dark zone
+    # is redefined after each density update, and the mid-plane is not left at 1 K
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "ref4.1_hydrostatic_dark_zone"
+    clean_results(root_dir)
+    os.makedirs(root_dir, exist_ok=True)
+    para = root_dir+"/hydro.para"
+    make_para("test_data/ref4.1_hydrostatic/ref4.1_hydrostatic.para", para,
+              {"dust mass": set_first_value("1.e-2"),
+               "amin, amax": set_first_values("0.03 1.0"),
+               "nbr_photons_eq_th": set_first_value("1.28e5")})
+
+    n_iter = 3
+    stdout = run_mcfost(para, root_dir, "-n_iter_physics "+str(n_iter))
+    assert stdout.count("Temperature computed with 2D diffusion approximation") == n_iter
+    n_dark = [int(l.split("updated:")[1].split()[0]) for l in stdout.splitlines() if "Dark zone updated" in l]
+    assert len(n_dark) == n_iter - 1
+    assert min(n_dark) > 0
+
+    hdu = fits.open(root_dir+"/data_th/Temperature.fits.gz")
+    assert hdu[0].header["DIFF_APPROX"]
+    T = hdu[0].data
+    assert np.isfinite(T).all()
+    assert T[0, 20:90].min() > 1.5 # mid-plane in the dark zone (radial cells 18 to 94)
 
 
 def test_sublimation_sed_only():

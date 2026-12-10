@@ -25,7 +25,7 @@ module parameters
   real :: n_photons_total
   real(kind=dp) :: E_paquet
   integer :: n_dif_max_eq_th = 100000 ! Max number of scattering allowed in thermal eq. calculation OUTDATED
-  real :: tau_dark_zone_eq_th = 1500 !1500.   15000 pour benchmark at tau=1e6
+  real :: tau_dark_zone_eq_th = 5000 ! 0.81 um optical depth of the dark-zone edge (radial and vertical); 1500 before the 2D PDA
   real :: tau_dark_zone_obs = 100 ! same as 1000 if 1500. above
   integer :: n_Stokes
 
@@ -40,7 +40,7 @@ module parameters
 
   logical :: lRE_LTE, lRE_nLTE, lnRE, lonly_LTE, lonly_nLTE
   logical :: loutput_J, loutput_J_step1, loutput_UV_field, lxJ_abs, lxJ_abs_step1
-  logical :: lMRW
+  logical :: lMRW, lMRW_user ! lMRW_user: -mrw or -no_mrw given (MRW on by default)
 
   ! Scattering calculation method: to choose to optimize memory size and CPU time
   ! 0 -> automatique
@@ -137,7 +137,8 @@ module parameters
   logical :: letape_th, limg, lorigine, laggregate, lFresnel, lFresnel_per_size, l3D, lwarp, lcavity, ltilt, lwall
   logical :: lopacite_only, lseed, ldust_prop, ldisk_struct, lwrite_velocity, loptical_depth_to_cell, ltau_map, lreemission_stats
   logical :: lapprox_diffusion, lcylindrical, lspherical, llinear_rgrid, lVoronoi, is_there_disk, lno_backup
-  logical :: laverage_grain_size, lisotropic, lno_scattering, lqsca_equal_qabs, lonly_diff_approx, lforce_diff_approx
+  logical :: laverage_grain_size, lisotropic, lno_scattering, lqsca_equal_qabs, lonly_diff_approx
+  logical :: ldiff_approx_1D
   logical :: ldensity_file, lsigma_file, lvelocity_file, lphantom_file, lphantom_multi, lphantom_avg
   logical :: lgadget2_file, llimits_file, lforce_SPH_amin, lforce_SPH_amax, lmcfost_lib
   ! Save the number of photon packets crossing each cell (xN_abs in radiation_field), so that

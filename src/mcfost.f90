@@ -76,7 +76,7 @@ program BIGCRUNCH
   endif
   if (time > 60) then
      itime = real(time)
-     write (*,'(" Processing complete in ", I3, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
+     write (*,'(" Processing complete in ", I0, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
   else
      itime = int(time)
      write (*,'(" Processing complete in ", F5.2, "s")')  time
@@ -87,7 +87,7 @@ program BIGCRUNCH
   time = cpu_time_end - cpu_time_begin
   if (time > 60) then
      itime = int(time)
-     write (*,'(" CPU time used          ", I3, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
+     write (*,'(" CPU time used          ", I0, "h", I3, "m", I3, "s")')  itime/3600, mod(itime/60,60), mod(itime,60)
   else
      write (*,'(" CPU time used          ", F5.2, "s")')  time
   endif

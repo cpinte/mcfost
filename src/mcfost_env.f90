@@ -36,6 +36,8 @@ module mcfost_env
   character(len=512) :: data_dir_atom = ".", basename_data_dir_atom = "", restart_dir_atom = "."
   character(len=512), dimension(:), allocatable :: search_dir, dust_dir, mol_dir, star_dir, lambda_dir, ML_dir
 
-  integer :: time_begin, time_end, time_tick, time_max
+  ! 64-bit: with default integers, system_clock wraps after 24.9 days (gfortran, 1e3 ticks/s) or
+  ! 59.65 h (ifort, 1e4 ticks/s), and the run time was reported modulo the wrap
+  integer(kind=8) :: time_begin, time_end, time_tick, time_max
 
 end module mcfost_env

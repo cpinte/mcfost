@@ -174,9 +174,9 @@ module atom_transfer
       !-> overall the non-LTE loop
       real :: time_nlte, time_nlte_loop, time_nlte_cpu
       real :: cpu_time_begin, cpu_time_end, time_nlte_loop_cpu
-      integer :: count_start, count_end
+      integer(kind=8) :: count_start, count_end ! same kind as time_tick (mcfost_env)
       !-> for a single iteration
-      integer :: cstart_iter, cend_iter
+      integer(kind=8) :: cstart_iter, cend_iter
       real :: time_iteration, cpustart_iter, cpuend_iter, time_iter_avg
       integer :: ibar, n_cells_done
 
