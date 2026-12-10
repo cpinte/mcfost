@@ -300,6 +300,11 @@ $ ulimit -s hard
 Upgrading to New Versions
 -------------------------
 
+Releases are numbered by date: ``year.month.patch`` (e.g. ``2027.3.0``, then ``2027.3.1`` for a fix in the
+same month), from ``2026.12.0``, which follows ``4.1.17``. The release number is independent of the version of the
+parameter file (first line of the file, currently ``4.1``, see :doc:`parameter_file`). The release notes
+list the changes of default settings that change the results of existing models.
+
 The mcfost binary will try to update itself every week. An update can be manual
 performed via the command ``mcfost -u``. If you wish to update to new binary
 version between releases, you can do so by forcing the update via ``mcfost -fu``.

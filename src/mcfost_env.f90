@@ -4,8 +4,13 @@ module mcfost_env
 
   implicit none
 
+  ! Release of the code: calendar version year.month.patch (e.g. 2027.3.0, then 2027.3.1) since 2026.12.0,
+  ! which follows 4.1.17; independent of the parameter-file format. Must stay on one line, with the value last: the update
+  ! check of every released binary reads it from this file on GitHub (grep + awk)
+  character(len=*), parameter :: mcfost_release = "2026.12.0"
+  ! Parameter-file format: first line of the .para files (read_param.f90) and reference files ref<format>.para
   real, parameter :: mcfost_version = 4.1
-  character(8), parameter :: mcfost_release = "4.1.17"
+  character(len=*), parameter :: para_format = "4.1"   ! mcfost_version as written in the file names
   real, parameter :: required_utils_version = 4.1
 
   !character(len=128) :: web_server    = "https://ipag.osug.fr/public/pintec/"
@@ -14,7 +19,7 @@ module mcfost_env
   ! sha1 of the installed utils release, written by get_utils in the utils directory
   character(len=*), parameter :: utils_sha1_file = ".sha1"
   character(len=128) :: doc_webpage   = "https://mcfost.readthedocs.io/"
-  character(len=128) :: raw_webpage   = "https://raw.githubusercontent.com/cpinte/mcfost/master/src/"
+  character(len=128) :: raw_webpage   = "https://raw.githubusercontent.com/cpinte/mcfost/main/src/"
   character(len=32)  :: version_file  = "mcfost_env.f90"
 
   ! System

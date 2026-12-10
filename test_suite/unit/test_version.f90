@@ -24,6 +24,12 @@ program test_version
   call check("newer major",               is_newer_version("5.0.0", "4.9.99"),  .true.)
   call check("missing patch number",      is_newer_version("4.2", "4.1.15"),    .true.)
   call check("missing patch, same",       is_newer_version("4.1", "4.1.0"),     .false.)
+  ! calendar versions (year.month.patch) from 2027: newer than every 4.x release
+  call check("calendar after 4.1.x",      is_newer_version("2026.12.0", "4.1.17"), .true.)
+  call check("4.1.x before calendar",     is_newer_version("4.1.17", "2026.12.0"), .false.)
+  call check("numeric month",             is_newer_version("2027.12.0", "2027.2.0"), .true.)
+  call check("calendar patch",            is_newer_version("2027.3.1", "2027.3.0"), .true.)
+  call check("next year",                 is_newer_version("2028.1.0", "2027.12.3"), .true.)
 
   tmp = tmp_filename("date.txt")
   t_mcfost = unix_time()

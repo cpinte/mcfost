@@ -1072,24 +1072,12 @@ end subroutine mcfost_history
 subroutine mcfost_get_ref_para()
 
   character(len=512) :: cmd
-  character(len=12) :: ref_file
-  character(len=18) :: ref_file_multi
-  character(len=15) :: ref_file_3D
+  character(len=*), parameter :: ref_file = "ref"//para_format//".para"
+  character(len=*), parameter :: ref_file_multi = "ref"//para_format//"_multi.para"
+  character(len=*), parameter :: ref_file_3D = "ref"//para_format//"_3D.para"
   integer ::  syst_status
 
-  if (mcfost_release(5:5) == ".") then
-     ref_file = "ref"//mcfost_release(1:4)//".para"
-     ref_file_multi = "ref"//mcfost_release(1:4)//"_multi.para"
-     ref_file_3D = "ref"//mcfost_release(1:4)//"_3D.para"
-  else if (mcfost_release(4:4) == ".") then
-     ref_file = "ref"//mcfost_release(1:3)//".para"
-     ref_file_multi = "ref"//mcfost_release(1:3)//"_multi.para"
-     ref_file_3D = "ref"//mcfost_release(1:3)//"_3D.para"
-  else
-     write(*,*) "Cannot parse "//trim(mcfost_release)//" to find parameter files"
-     return
-  endif
-
+  ! reference files named after the parameter-file format, not the release
 
   write(*,*) "Getting MCFOST reference files: "//ref_file//" & "//ref_file_multi//" & "//ref_file_3D
   cmd = "curl "//trim(raw_webpage)//ref_file//" -O -s"
