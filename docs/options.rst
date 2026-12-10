@@ -119,6 +119,17 @@ Options related to temperature equilibrium
 
 ``-tau_dark_zone_eq_th <tau_dark_zone>``: optical depth at 0.81 micron of the edge of the dark zone (default : 5000)
 
+``-mrw [gamma]``: Modified Random Walk in optically thick cells during the temperature calculation (default, all
+grid types): packets cross a sphere of gamma mean free
+paths (default 5, gamma >= 2) in one step, with an exact exit law and a frequency cutoff (only the wavelengths
+at which the sphere is optically thick walk). Only for grains in LTE (off with nRE or non-LTE grains)
+
+``-no_mrw``: standard Monte Carlo everywhere
+
+``-mrw_gamma_cut <gamma_cut>``: optical depth of the sphere above which a wavelength walks (default : 5)
+
+``-mrw_no_cutoff``: all wavelengths walk (no frequency cutoff)
+
 ``-origin``: save origin of packets received the interest bin
 
 ``-constant_sublimation_temperature``: ignore the ``.sub`` files and use the

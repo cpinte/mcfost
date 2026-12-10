@@ -126,19 +126,7 @@ subroutine allocate_thermal_emission(Nc,p_Nc)
   if (alloc_status > 0) call error('Allocation error log_E_em')
   call first_touch_dp(log_Qcool_minus_extra_heating, size(log_Qcool_minus_extra_heating,kind=int64), 0.0_dp)
 
-  if (lRE_LTE .and. lMRW) then
-     if (allocated(chi_Rosseland_MRW)) deallocate(chi_Rosseland_MRW)
-     if (allocated(kappa_abs_MRW)) deallocate(kappa_abs_MRW)
-     allocate(chi_Rosseland_MRW(n_T,p_Nc), kappa_abs_MRW(n_T,p_Nc), stat=alloc_status)
-     if (alloc_status > 0) call error('Allocation error MRW opacities')
-     if (allocated(chi_tr_MRW)) deallocate(chi_tr_MRW)
-     if (allocated(dB_dT_MRW)) deallocate(dB_dT_MRW)
-     allocate(chi_tr_MRW(n_lambda,p_Nc), dB_dT_MRW(n_lambda,n_T), stat=alloc_status)
-     if (alloc_status > 0) call error('Allocation error MRW cutoff opacities')
-     chi_tr_MRW = 0.0_dp ; dB_dT_MRW = 0.0_dp
-     call first_touch_dp(chi_Rosseland_MRW, size(chi_Rosseland_MRW,kind=int64), 0.0_dp)
-     call first_touch_dp(kappa_abs_MRW, size(kappa_abs_MRW,kind=int64), 0.0_dp)
-  endif
+  ! MRW tables: allocated in init_reemission, only if a cell can be thick enough for a walk (MRW_possible)
 
   allocate(xT_ech(Nc,nb_proc), stat=alloc_status)
   if (alloc_status > 0) call error('Allocation error xT_ech')
@@ -278,11 +266,7 @@ subroutine deallocate_temperature_calculation()
   if (lRE_LTE) then
      if (allocated(kdB_dT_CDF)) deallocate(xT_ech,kdB_dT_CDF)
      deallocate(log_Qcool_minus_extra_heating)
-     if (allocated(chi_Rosseland_MRW)) deallocate(chi_Rosseland_MRW)
-     if (allocated(kappa_abs_MRW)) deallocate(kappa_abs_MRW)
-     if (allocated(chi_max_MRW)) deallocate(chi_max_MRW)
-     if (allocated(chi_tr_MRW)) deallocate(chi_tr_MRW)
-     if (allocated(dB_dT_MRW)) deallocate(dB_dT_MRW)
+     call deallocate_MRW_tables()
   endif
   if (lRE_nLTE) deallocate(kabs_nLTE_CDF, kdB_dT_1grain_nLTE_CDF, log_E_em_1grain,xT_ech_1grain)
   if (lreemission_stats) deallocate(nbre_reemission)
@@ -699,9 +683,17 @@ subroutine init_reemission(lheating,dudt)
      enddo
   endif
 
-  if (lRE_LTE .and. allocated(chi_Rosseland_MRW) .and. allocated(kappa_abs_MRW)) then
-     call init_MRW_opacities(dB_dT)
-     call init_MRW_cells()
+  if (lRE_LTE .and. lMRW) then
+     if (MRW_possible()) then
+        call allocate_MRW_tables()
+        call init_MRW_opacities(dB_dT)
+        call init_MRW_cells()
+     else ! no cell thick enough for a walk: no tables, the walk never triggers (chi_max_MRW = 0)
+        call deallocate_MRW_tables()
+        allocate(chi_max_MRW(n_cells))
+        chi_max_MRW(:) = 0.0_dp
+        write(*,*) "MRW: no cell optically thick enough for a walk, standard Monte Carlo"
+     endif
   endif
 
   write(*,*) "Done"
@@ -710,6 +702,61 @@ subroutine init_reemission(lheating,dudt)
 end subroutine init_reemission
 
 !********************************************************************
+
+logical function MRW_possible()
+  ! Pre-screen before the MRW tables are built: the transport opacity of the walk,
+  ! kappa_abs + (1 - g) kappa_sca with -1 <= g <= 1, is at most 2 kappa (extinction) at every
+  ! wavelength, so its means (Rosseland, thick band) are too. If no cell has
+  ! d_max * 2 max_lambda(kappa) > gamma_MRW, with d_max = (3 V / 4 pi)^(1/3) as in init_MRW_cells,
+  ! the walk can never trigger and the tables are not needed.
+
+  use MRW, only : gamma_MRW
+
+  integer :: icell, p_icell
+  real(kind=dp) :: d_max
+
+  MRW_possible = .false.
+  do icell=1, n_cells
+     p_icell = merge(icell, icell1, lvariable_dust)
+     d_max = (3.0_dp * volume(icell) / (4.0_dp * pi))**(1.0_dp/3.0_dp)
+     if (d_max * 2.0_dp * maxval(kappa(p_icell,:)) * kappa_factor(icell) > gamma_MRW) then
+        MRW_possible = .true.
+        return
+     endif
+  enddo
+
+end function MRW_possible
+
+!**********************************************************************
+
+subroutine allocate_MRW_tables()
+
+  integer :: alloc_status
+
+  call deallocate_MRW_tables()
+  allocate(chi_Rosseland_MRW(n_T,p_n_cells), kappa_abs_MRW(n_T,p_n_cells), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error MRW opacities')
+  allocate(chi_tr_MRW(n_lambda,p_n_cells), dB_dT_MRW(n_lambda,n_T), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error MRW cutoff opacities')
+  chi_tr_MRW = 0.0_dp ; dB_dT_MRW = 0.0_dp
+  call first_touch_dp(chi_Rosseland_MRW, size(chi_Rosseland_MRW,kind=int64), 0.0_dp)
+  call first_touch_dp(kappa_abs_MRW, size(kappa_abs_MRW,kind=int64), 0.0_dp)
+
+end subroutine allocate_MRW_tables
+
+!**********************************************************************
+
+subroutine deallocate_MRW_tables()
+
+  if (allocated(chi_Rosseland_MRW)) deallocate(chi_Rosseland_MRW)
+  if (allocated(kappa_abs_MRW)) deallocate(kappa_abs_MRW)
+  if (allocated(chi_tr_MRW)) deallocate(chi_tr_MRW)
+  if (allocated(dB_dT_MRW)) deallocate(dB_dT_MRW)
+  if (allocated(chi_max_MRW)) deallocate(chi_max_MRW)
+
+end subroutine deallocate_MRW_tables
+
+!**********************************************************************
 
 subroutine init_MRW_opacities(dB_dT)
   ! Pre-tabulate the Bjorkman & Wood (2001) Modified Random Walk mean opacities

@@ -62,7 +62,7 @@ subroutine set_default_variables()
   n_az = 1
   root_dir = "."
   seed_dir = "."
-  lMRW = .false.
+  lMRW = .true. ; lMRW_user = .false.
   lapprox_diffusion = .true.
   lonly_diff_approx = .false.
   lbenchmark_Pascucci = .false.
@@ -708,7 +708,7 @@ subroutine initialisation_mcfost()
         i_arg = i_arg+1
         ldiff_approx_1D=.true.
      case("-mrw")
-        lMRW = .true.
+        lMRW = .true. ; lMRW_user = .true.
         i_arg = i_arg + 1
         if (i_arg <= n_args) then
            call get_command_argument(i_arg, s)
@@ -729,7 +729,7 @@ subroutine initialisation_mcfost()
         endif
      case("-no_mrw", "-no-mrw")
         i_arg = i_arg + 1
-        lMRW = .false.
+        lMRW = .false. ; lMRW_user = .true.
      case("-mrw_chain")
         i_arg = i_arg + 1
         if (i_arg > n_args) call error("mrw_chain value needed")
@@ -757,7 +757,7 @@ subroutine initialisation_mcfost()
         call get_command_argument(i_arg, s)
         read(s,*,iostat=ios) gamma_MRW
         if (ios /= 0 .or. gamma_MRW < 2.0_dp) call error("gamma_MRW must be a number >= 2.0")
-        lMRW = .true.
+        lMRW = .true. ; lMRW_user = .true.
         i_arg = i_arg + 1
      case("-mol")
         i_arg = i_arg+1
@@ -2007,7 +2007,7 @@ subroutine initialisation_mcfost()
 
   ! The MRW is only implemented for grains in LTE (propagate_packet)
   if (lMRW .and. ltemp .and. .not.lonly_LTE) then
-     call warning("MRW only implemented for grains in LTE: turning MRW off")
+     if (lMRW_user) call warning("MRW only implemented for grains in LTE: turning MRW off")
      lMRW = .false.
   endif
   ! The frequency cutoff of the MRW is implemented for single (unchained) walks
@@ -2119,10 +2119,10 @@ subroutine display_help()
   write(*,*) "        : -diff_approx_1D : 1+1D (vertical) diffusion approx. instead of the 2D (r,z) one"
   write(*,*) "        : -no_diff_approx : no dark zone, T structure with only MC method"
   write(*,*) "        : -only_diff_approx : only compute the diffusion approx"
-  write(*,*) "        : -mrw [gamma] : use Modified Random Walk for optically thick cells (gamma >= 2, default 5;"
-  write(*,*) "                       with the frequency cutoff, gamma < gamma_cut acts as gamma_cut)"
+  write(*,*) "        : -mrw [gamma] : use Modified Random Walk for optically thick cells (default; gamma >= 2,"
+  write(*,*) "                       default 5; with the frequency cutoff, gamma < gamma_cut acts as gamma_cut)"
   write(*,*) "        : -gamma_mrw <gamma> : set gamma threshold for MRW (same as -mrw <gamma>)"
-  write(*,*) "        : -no_mrw : disable Modified Random Walk (default)"
+  write(*,*) "        : -no_mrw : disable Modified Random Walk (standard Monte Carlo everywhere)"
   write(*,*) "        : -mrw_chain <0|1|2> : MRW steps chained in a cell: 0 no (default), 1 yes, 2 yes with"
   write(*,*) "                       the extrapolation length on the first step only (testing)"
   write(*,*) "        : -mrw_after_scatt : MRW walks may also start after a scattering (default: only"
