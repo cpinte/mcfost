@@ -924,6 +924,7 @@ subroutine run_thermal_mc(lwrite_output)
   ! 07/2026 — Extracted from dust_transfer_sub
 
   use radiation_field, only : reset_radiation_field
+  use MRW, only : reset_MRW_counters, print_MRW_counters
   implicit none
 
   logical, optional, intent(in) :: lwrite_output
@@ -943,6 +944,7 @@ subroutine run_thermal_mc(lwrite_output)
   ! lwrite_output=.false.: the SED is reset here so iterations do not accumulate,
   ! and kept at the end so dust_transfer_sub can write the converged one.
   call reset_sed()
+  call reset_MRW_counters(nb_proc)
 
   laffichage = .true.
   n_photons2 = n_photons_eq_th
@@ -1008,6 +1010,7 @@ subroutine run_thermal_mc(lwrite_output)
 
      if (.not.letape_th) exit
   enddo
+  if (lMRW) call print_MRW_counters(real(n_photons_eq_th,dp) * n_photons_loop * (n_iter + 1))
 
   ! diffusion approximation in the dark zone (cells at T_min in the Monte Carlo step)
   lDA = lapprox_diffusion .and. l_is_dark_zone .and. lwrite
@@ -1566,7 +1569,8 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
   ! - lom deleted !
 
   use MRW, only : make_MRW_step, gamma_MRW, mrw_wall_safety, n_min_interactions_MRW, n_mrw_step_max, &
-       mrw_chain_mode, z_extrap_MRW, lmrw_after_abs, lmrw_cutoff, gamma_cut_MRW, make_MRW_step_cutoff
+       mrw_chain_mode, z_extrap_MRW, lmrw_after_abs, lmrw_cutoff, gamma_cut_MRW, make_MRW_step_cutoff, &
+       n_MRW_walks, n_MRW_leaks
   use thermal_emission, only : compute_MRW_opacities, im_reemission_LTE, compute_MRW_band_opacities, &
        im_reemission_LTE_band, chi_tr_MRW
   use radiation_field, only : xKJ_abs, xN_abs
@@ -1638,6 +1642,8 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
                  call compute_MRW_band_opacities(id, icell, d_step, chi_trans_cell, kappa_abs_ref, sigma_leak)
                  if (d_step * chi_trans_cell > gamma_MRW) then
                     call make_MRW_step_cutoff(id, x, y, z, u, v, w, d_step, chi_trans_cell, sigma_leak, ct, lleak)
+                    n_MRW_walks(id) = n_MRW_walks(id) + 1
+                    if (lleak) n_MRW_leaks(id) = n_MRW_leaks(id) + 1
 
                     ! Continuous path-length absorption deposition of the thick band
                     xKJ_abs(icell, id) = xKJ_abs(icell, id) + kappa_abs_ref * ct * Stokes(1)
@@ -1680,6 +1686,7 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
                     if (lsave_n_packet_per_cell) xN_abs(icell, 1, id) = xN_abs(icell, 1, id) + 1.0_dp
 
                     lmrw_done = .true.
+                    n_MRW_walks(id) = n_MRW_walks(id) + 1
                     ! One step per walk: the next walk starts after n_min_interactions_MRW real
                     ! interactions, with a fresh direction (see mrw_chain_mode)
                     if (mrw_chain_mode == 0) exit

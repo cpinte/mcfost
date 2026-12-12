@@ -60,10 +60,42 @@ module MRW
   ! tabulated as inverse CDF (quantiles) on a log grid in tau; free diffusion below tau_min_leak
   integer, parameter :: n_tau_leak = 161, n_q_leak = 257
   real(dp), parameter :: tau_min_leak = 0.01_dp, tau_max_leak = 2.0_dp
+
+  ! Diagnostics: walks (MRW steps) and leaks per thread during a temperature calculation,
+  ! reset at its start and printed at its end (run_thermal_mc)
+  integer(kind=8), dimension(:), allocatable :: n_MRW_walks, n_MRW_leaks
   real(dp), dimension(n_q_leak, n_tau_leak), save :: s_leak_table
   logical, save :: lleak_table_initialized = .false.
 
 contains
+
+  subroutine reset_MRW_counters(n_threads)
+    integer, intent(in) :: n_threads
+    if (allocated(n_MRW_walks)) then
+       if (size(n_MRW_walks) /= n_threads) deallocate(n_MRW_walks, n_MRW_leaks)
+    endif
+    if (.not.allocated(n_MRW_walks)) allocate(n_MRW_walks(n_threads), n_MRW_leaks(n_threads))
+    n_MRW_walks(:) = 0
+    n_MRW_leaks(:) = 0
+  end subroutine reset_MRW_counters
+
+  !***********************************************************
+
+  subroutine print_MRW_counters(n_packets)
+    ! Number of walks per emitted packet; leaks only with the frequency cutoff
+    real(dp), intent(in) :: n_packets
+    integer(kind=8) :: nw, nl
+    if (.not.allocated(n_MRW_walks)) return
+    nw = sum(n_MRW_walks) ; nl = sum(n_MRW_leaks)
+    write(*,'(" MRW: ", I0, " walks (", ES9.2, " per packet)")', advance="no") nw, real(nw,dp) / max(n_packets, 1.0_dp)
+    if (nw > 0 .and. lmrw_cutoff) then
+       write(*,'(", leaks: ", F5.1, " %")') 100.0_dp * real(nl,dp) / real(nw,dp)
+    else
+       write(*,*)
+    endif
+  end subroutine print_MRW_counters
+
+  !***********************************************************
 
   pure real(dp) function cumulative_zeta_from_y(y_val) result(z_val)
     ! Evaluate Min et al. (2009) Eq. (7):

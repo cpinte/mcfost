@@ -1266,19 +1266,24 @@ subroutine check_density_file_Voronoi_variable_dust()
   call ftgkyj(unit,'NAXIS',naxis,comment,status)
   if (status /= 0) call error("error reading density file")
 
+  nfound=0
+  naxes(:) = 0
+  call ftgknj(unit,'NAXIS',1,4,naxes,nfound,status)
+
   if (naxis == 1) then
+     ! Voronoi point file (read_Voronoi_fits_file): gas mass per point in HDU 1, positions in
+     ! HDU 2, no grain-size dimension
      write(*,*) "Found 1D density structure, using a Voronoi mesh"
      lVoronoi = .true.
      l3D = .true.
      n_cells = naxes(1)
+     call ftclos(unit, status)
+     call ftfiou(unit, status)
+     return
   else
      write(*,*) "Found a structured mesh"
      lVoronoi = .false.
   endif
-
-
-  nfound=0
-  call ftgknj(unit,'NAXIS',1,4,naxes,nfound,status)
 
   if ((nfound /= 3) .and. (nfound /= 4)) then
      write(*,*) "I found", nfound, "axis instead of 3 or 4"
@@ -1976,6 +1981,8 @@ end subroutine read_density_file
 
 subroutine read_Voronoi_fits_file(filename, x,y,z,h,vx,vy,vz,particle_id, massgas,n_points)
 
+  use Voronoi_grid, only : estimate_smoothing_length
+
 
   character(len=*), intent(in) :: filename
 
@@ -2054,7 +2061,7 @@ subroutine read_Voronoi_fits_file(filename, x,y,z,h,vx,vy,vz,particle_id, massga
      call error("HDU 2 does not have the right dimension")
   endif
   if ((naxes(2) /= n_points)) then
-     write(*,*) "HDU2 dim 2 is ", naxes(3), "instead of ", n_points
+     write(*,*) "HDU2 dim 2 is ", naxes(2), "instead of ", n_points
      call error("HDU 2 does not have the right dimension")
   endif
 
@@ -2065,14 +2072,14 @@ subroutine read_Voronoi_fits_file(filename, x,y,z,h,vx,vy,vz,particle_id, massga
 
   ! read_image
   if (bitpix==-32) then
-     allocate(xyz_sp(3,n_cells))
+     allocate(xyz_sp(3,n_points))
      call ftgpve(unit,group,firstpix,npixels,nullval,xyz_sp,anynull,status)
      x = xyz_sp(1,:)
      y = xyz_sp(2,:)
      z = xyz_sp(3,:)
      deallocate(xyz_sp)
   else if (bitpix==-64) then
-     allocate(xyz_dp(3,n_cells))
+     allocate(xyz_dp(3,n_points))
      call ftgpvd(unit,group,firstpix,npixels,nullval,xyz_dp,anynull,status)
      x = xyz_dp(1,:)
      y = xyz_dp(2,:)
@@ -2082,8 +2089,42 @@ subroutine read_Voronoi_fits_file(filename, x,y,z,h,vx,vy,vz,particle_id, massga
      call error("cannot read bitpix in fits file")
   endif
 
-  ! Defining a smoothing length
-  h = 0.02 * sqrt(x*x+y*y+z*z)
+  !---------------------------------------------------------
+  ! optional hdu3: smoothing length of each point [au]. It sets which cells the tesselation
+  ! cuts (larger than 3 h), and the MRW is not used in cut cells
+  !---------------------------------------------------------
+  call ftmrhd(unit,1,hdutype,status)
+  if (status == 0) then
+     naxes(:) = 0
+     call ftgknj(unit,'NAXIS',1,10,naxes,nfound,status)
+     if ((nfound /= 1) .or. (naxes(1) /= n_points)) then
+        write(*,*) "HDU 3 has", nfound, "dimensions and", naxes(1), "elements instead of 1 and", n_points
+        call error("HDU 3 (smoothing length) does not have the right dimension")
+     endif
+     bitpix = 0
+     call ftgkyj(unit,"bitpix",bitpix,comment,status)
+     if (bitpix==-32) then
+        allocate(mass_sp(n_points))
+        call ftgpve(unit,group,firstpix,n_points,nullval,mass_sp,anynull,status)
+        h = mass_sp
+        deallocate(mass_sp)
+     else if (bitpix==-64) then
+        call ftgpvd(unit,group,firstpix,n_points,nullval,h,anynull,status)
+     else
+        call error("cannot read bitpix of HDU 3 (smoothing length)")
+     endif
+     if (status /= 0) call error("reading HDU 3 (smoothing length) of "//trim(filename))
+     write(*,*) "Smoothing lengths read from HDU 3"
+  else
+     ! no hdu3: SPH estimate from the 58 nearest points
+     status = 0
+     call ftcmsg()
+     call estimate_smoothing_length(n_points, x, y, z, massgas, h)
+     write(*,*) "No smoothing length in the file (HDU 3): estimated from the 58 nearest points"
+  endif
+
+  call ftclos(unit, status)
+  call ftfiou(unit, status)
 
   do i=1,n_points
      particle_id(i) = i

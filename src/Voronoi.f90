@@ -654,6 +654,59 @@ module Voronoi_grid
 
   !**********************************************************
 
+  subroutine estimate_smoothing_length(n_points, x, y, z, mass, h)
+    ! Smoothing length of points given without one (Voronoi point files, -density_file), as in SPH:
+    ! h = hfact (m / rho)^(1/3), hfact = 1.2 (phantom), rho = mass of the n_neigh nearest points
+    ! (58: the neighbour number of hfact = 1.2 with the cubic spline kernel) over the volume of the
+    ! sphere reaching the farthest of them. h sets which cells the tesselation cuts (larger than
+    ! 3 h): cells at the edge of a dense region are bounded by the spacing of that region.
+
+    !$ use omp_lib
+    integer, intent(in) :: n_points
+    real(kind=dp), dimension(n_points), intent(in) :: x, y, z, mass
+    real(kind=dp), dimension(n_points), intent(out) :: h
+
+    integer, parameter :: n_neigh = 58
+    real(kind=dp), parameter :: hfact = 1.2_dp
+    real(kdkind), dimension(:,:), allocatable, target :: xyz
+    real(kdkind), dimension(3), target :: qv
+    type(kdtree2), pointer :: tree
+    type(kdtree2_result), dimension(n_neigh), target :: results
+    integer :: i, id, nn
+    real(kind=dp) :: r2max, rho
+
+    nn = min(n_neigh, n_points)
+    allocate(xyz(3,n_points))
+    xyz(1,:) = x(:) ; xyz(2,:) = y(:) ; xyz(3,:) = z(:)
+    tree => kdtree2_create(xyz, sort=.false., rearrange=.true.)
+    call deallocate_kdtree2_search()
+    call allocate_kdtree2_search(nb_proc)
+
+    id = 1
+    !$omp parallel do default(none) schedule(static) &
+    !$omp shared(n_points, nn, tree, xyz, mass, h) private(i, id, qv, results, r2max, rho)
+    do i=1, n_points
+       !$ id = omp_get_thread_num() + 1
+       qv(:) = xyz(:,i)
+       call kdtree2_n_nearest(id, tree, qv, nn, results)
+       r2max = maxval(results(1:nn)%dis) ! squared distance
+       if (r2max > 0.0_dp) then
+          rho = sum(mass(results(1:nn)%idx)) / (4.0_dp/3.0_dp * pi * r2max**1.5_dp)
+          h(i) = hfact * (mass(i) / rho)**(1.0_dp/3.0_dp)
+       else ! coincident points: no cutting
+          h(i) = 1e-6 * huge_dp
+       endif
+    enddo
+    !$omp end parallel do
+
+    call kdtree2_destroy(tree)
+    call deallocate_kdtree2_search()
+    deallocate(xyz)
+
+  end subroutine estimate_smoothing_length
+
+  !**********************************************************
+
   subroutine save_Voronoi_tesselation(limits, n_in, n_neighbours_tot, first_neighbours,last_neighbours,&
        neighbours_list,was_cell_cut,star_neighb)
 
