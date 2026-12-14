@@ -150,6 +150,12 @@ The fits file needs to have at least 2 hdus:
 
 * the 2nd hdu must be 2D with dimensions of ``3 x n_points``, and provide the x,y,z coordinates for all the data points
 
+* an optional 3rd hdu can provide the smoothing length of each point (1D array of size ``n_points``, in au).
+  Voronoi cells larger than 3 smoothing lengths are cut, and the modified random walk is not used in cut cells.
+  If the 3rd hdu is absent, mcfost estimates the smoothing length as in SPH, from the 58 nearest points.
+
+Voronoi cell i corresponds to point i of the file.
+
 
 
 Phantom interface
@@ -165,7 +171,7 @@ When reading a phantom dump, sections of the parameter file will be ignored, in 
 Gadget-2 / Gizmo interface
 ##########################
 
-MCFOST can read native dumps from gadget-2 / gizmo in both the native binary and hdf5 formats. 
+MCFOST can read native dumps from gadget-2 / gizmo in both the native binary and hdf5 formats.
 The syntax is the similar to the phantom case.
 
 For gadget-2::

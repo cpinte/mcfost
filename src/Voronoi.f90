@@ -5,7 +5,7 @@ module Voronoi_grid
   use parameters
   use numa
   use utils, only : system_call, shell_quote, tmp_filename
-  use sort, only : Knuth_shuffle, index_quicksort
+  use sort, only : index_quicksort
   use naleat, only : seed, stream, gtype
   use cylindrical_grid, only : volume
   use kdtree2_module
