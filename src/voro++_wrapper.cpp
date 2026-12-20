@@ -210,9 +210,49 @@ inline bool in_box(int id, const double b[6])
   return x_[id] >= b[0] && x_[id] <= b[1] && y_[id] >= b[2] && y_[id] <= b[3] && z_[id] >= b[4] && z_[id] <= b[5];
 }
 
-// Points of the kd-tree in the (closed) box b. Only counts them if out == nullptr; stops
-// counting above max_count if max_count >= 0.
-long long query_box(const double b[6], std::vector<int> *out, long long max_count = -1)
+inline bool disjoint(const double bb[6], const double b[6])
+{
+  return bb[0] > b[1] || bb[1] < b[0] || bb[2] > b[3] || bb[3] < b[2] || bb[4] > b[5] || bb[5] < b[4];
+}
+
+inline bool box_inside(const double bb[6], const double b[6])
+{
+  return bb[0] >= b[0] && bb[1] <= b[1] && bb[2] >= b[2] && bb[3] <= b[3] && bb[4] >= b[4] && bb[5] <= b[5];
+}
+
+// Points of the kd-tree in the (closed) box b, appended to out
+void collect_box(const double b[6], std::vector<int> &out)
+{
+  if (nodes.empty())
+    return;
+  std::vector<int> stack;
+  stack.push_back(0);
+  while (!stack.empty())
+  {
+    const kd_node &nd = nodes[stack.back()];
+    stack.pop_back();
+    if (disjoint(nd.bb, b))
+      continue;
+    if (box_inside(nd.bb, b))
+      out.insert(out.end(), perm.begin() + nd.lo, perm.begin() + nd.hi);
+    else if (nd.left < 0)
+    {
+      for (int m = nd.lo; m < nd.hi; m++)
+        if (in_box(perm[m], b))
+          out.push_back(perm[m]);
+    }
+    else
+    {
+      stack.push_back(nd.right);
+      stack.push_back(nd.left);
+    }
+  }
+}
+
+// Number of points of the kd-tree in the (closed) box b; stops counting above max_count.
+// (Separate from collect_box: with a "count only if out == nullptr" argument, classic icpc 2023
+// -O2/-O3 dropped the null test and crashed in vector::insert.)
+long long count_box(const double b[6], long long max_count)
 {
   long long count = 0;
   if (nodes.empty())
@@ -223,32 +263,22 @@ long long query_box(const double b[6], std::vector<int> *out, long long max_coun
   {
     const kd_node &nd = nodes[stack.back()];
     stack.pop_back();
-    const double *bb = nd.bb;
-    if (bb[0] > b[1] || bb[1] < b[0] || bb[2] > b[3] || bb[3] < b[2] || bb[4] > b[5] || bb[5] < b[4])
-      continue; // disjoint
-    bool inside = bb[0] >= b[0] && bb[1] <= b[1] && bb[2] >= b[2] && bb[3] <= b[3] && bb[4] >= b[4] && bb[5] <= b[5];
-    if (inside)
-    {
+    if (disjoint(nd.bb, b))
+      continue;
+    if (box_inside(nd.bb, b))
       count += nd.hi - nd.lo;
-      if (out)
-        out->insert(out->end(), perm.begin() + nd.lo, perm.begin() + nd.hi);
-    }
     else if (nd.left < 0)
     {
       for (int m = nd.lo; m < nd.hi; m++)
         if (in_box(perm[m], b))
-        {
           count++;
-          if (out)
-            out->push_back(perm[m]);
-        }
     }
     else
     {
       stack.push_back(nd.right);
       stack.push_back(nd.left);
     }
-    if (max_count >= 0 && count > max_count)
+    if (count > max_count)
       return count;
   }
   return count;
@@ -481,7 +511,7 @@ bool compute_subdomain(const sub_box &s, int l, int thread_id, work_arrays &w, i
 {
   w.removed.clear();
   w.pts.clear();
-  query_box(s.b, &w.pts);
+  collect_box(s.b, w.pts);
   std::sort(w.pts.begin(), w.pts.end(), [](int a, int b) { return rank_[a] < rank_[b]; });
 
   // container box: faces inside the domain moved out slightly, so that points on them are inside
@@ -705,7 +735,7 @@ extern "C"
         }
         clip_box(s);
         long long max_pts = 16 * (long long)n_l;
-        if (query_box(s.b, nullptr, max_pts) <= max_pts)
+        if (count_box(s.b, max_pts) <= max_pts)
           break;
       }
 
