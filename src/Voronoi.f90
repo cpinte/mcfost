@@ -70,7 +70,7 @@ module Voronoi_grid
 
   ! Version of the tesselation cache (_voronoi.tmp): cells in the order of the input points
   ! (older caches had shuffled cells and must not be read)
-  character(len=16), parameter :: voronoi_cache_version = "unshuffled-1"
+  character(len=16), parameter :: voronoi_cache_version = "unshuffled-2"
 
   ! Parallel tesselation (voro++_wrapper.cpp): one shared voro++ container, threads take blocks
   ! dynamically, cells in the order of the input points

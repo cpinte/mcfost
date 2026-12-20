@@ -1,9 +1,11 @@
 #include <voro++/voro++.hh>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <iomanip>
+#include <random>
 #include <vector>
 using namespace voro;
 
@@ -136,8 +138,28 @@ extern "C"
     nz_ = int(dz * ilscale + 1);
 
     con = new container(ax, bx, ay, by, az, bz, nx_, ny_, nz_, false, false, false, 16);
-    for (int i = 0; i < n; i++)
-      con->put(i, x[i], y[i], z[i]);
+    // Points are put in the container in a shuffled order (cells keep the index of the input
+    // points). voro++ tests the points of a block in storage order: when neighbouring points are
+    // stored one after the other (file order of SPH dumps), each of them cuts a cell that is still
+    // large, which costs much more in dense blocks (stitched phantom dumps, 1e7 points: x2.1 in CPU
+    // time). The shuffle uses mt19937 (sequence fixed by the C++ standard) with its own index
+    // mapping, not std::shuffle or std::uniform_int_distribution (implementation defined), so the
+    // tesselation is the same with every compiler.
+    {
+      std::vector<int> order(n);
+      for (int i = 0; i < n; i++) order[i] = i;
+      std::mt19937 gen(42);
+      for (int i = n - 1; i > 0; i--)
+      {
+        int j = int((uint64_t(gen()) * uint64_t(i + 1)) >> 32);
+        std::swap(order[i], order[j]);
+      }
+      for (int k = 0; k < n; k++)
+      {
+        int i = order[k];
+        con->put(i, x[i], y[i], z[i]);
+      }
+    }
 
     vcs.resize(n_threads);
     for (int t = 0; t < n_threads; t++)
