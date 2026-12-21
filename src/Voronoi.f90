@@ -70,10 +70,10 @@ module Voronoi_grid
 
   ! Version of the tesselation cache (_voronoi.tmp): cells in the order of the input points
   ! (older caches had shuffled cells and must not be read)
-  character(len=16), parameter :: voronoi_cache_version = "unshuffled-2"
+  character(len=16), parameter :: voronoi_cache_version = "unshuffled-3"
 
-  ! Parallel tesselation (voro++_wrapper.cpp): one shared voro++ container, threads take blocks
-  ! dynamically, cells in the order of the input points
+  ! Parallel tesselation (voro++_wrapper.cpp): kd-tree subdomains, each in its own voro++
+  ! container, threads take subdomains dynamically, cells in the order of the input points
   interface
      subroutine voro_init(n_points, limits, x, y, z, h, threshold, n_vectors, cutting_vectors, cutting_distance_o_h, &
           n_stars, stars_cell, stars_radius, n_threads, volume, was_cell_cut, stellar_neighb, ierr) &
