@@ -5,7 +5,7 @@ module Voronoi_grid
   use parameters
   use numa
   use utils, only : system_call, shell_quote, tmp_filename
-  use sort, only : Knuth_shuffle, index_quicksort
+  use sort, only : index_quicksort
   use naleat, only : seed, stream, gtype
   use cylindrical_grid, only : volume
   use kdtree2_module
@@ -68,32 +68,51 @@ module Voronoi_grid
 
   integer :: n_walls
 
+  ! Version of the tesselation cache (_voronoi.tmp): cells in the order of the input points
+  ! (older caches had shuffled cells and must not be read)
+  character(len=16), parameter :: voronoi_cache_version = "unshuffled-2"
+
+  ! Parallel tesselation (voro++_wrapper.cpp): one shared voro++ container, threads take blocks
+  ! dynamically, cells in the order of the input points
   interface
-     subroutine voro(n_points, max_neighbours, limits,x,y,z,h, threshold, n_vectors, cutting_vectors, cutting_distance_o_h, &
-          icell_start,icell_end, cpu_id, n_cpu, n_points_per_cpu, &
-          n_in, volume, first_neighbours,last_neighbours,n_neighbours,neighbours_list, &
-          was_cell_cut, n_stars, stars_cell, stars_radius, stellar_neighb, ierr) bind(C, name='voro_C')
+     subroutine voro_init(n_points, limits, x, y, z, h, threshold, n_vectors, cutting_vectors, cutting_distance_o_h, &
+          n_stars, stars_cell, stars_radius, n_threads, volume, was_cell_cut, stellar_neighb, ierr) &
+          bind(C, name='voro_init_C')
        use, intrinsic :: iso_c_binding
-
-       integer(c_int), intent(in), value :: n_points, max_neighbours, icell_start, icell_end
-       integer(c_int), intent(in), value :: cpu_id, n_cpu, n_points_per_cpu, n_vectors, n_stars
+       integer(c_int), intent(in), value :: n_points, n_vectors, n_stars, n_threads
        real(c_double), dimension(6), intent(in) :: limits
+       ! kept by voro++_wrapper.cpp until voro_get_neighbours: must stay allocated
        real(c_double), dimension(n_points), intent(in) :: x,y,z,h
-       real(c_double), intent(in), value :: threshold, cutting_distance_o_h ! defines at which value we decide to cut the cell, and at how many h the cell will be cut
-       ! normal vectors to the cutting plane (need to be normalized)
-       real(c_double), dimension(3,n_vectors), intent(in) :: cutting_vectors  ! access order is wrong, but only way to pass a 2d array to C with an unfixed dim
-       integer(c_int), intent(in) :: stars_cell(n_stars)
+       real(c_double), intent(in), value :: threshold, cutting_distance_o_h ! cut cells larger than threshold h, at cutting_distance_o_h h
+       ! normal vectors to the cutting planes (normalized)
+       real(c_double), dimension(3,n_vectors), intent(in) :: cutting_vectors
+       integer(c_int), intent(in) :: stars_cell(n_stars) ! C indices
        real(c_double), intent(in) :: stars_radius(n_stars)
+       ! written by voro_compute
+       real(c_double), dimension(n_points), intent(out) :: volume
+       logical(c_bool), dimension(n_points), intent(out) :: was_cell_cut, stellar_neighb
+       integer(c_int), intent(out) :: ierr
+     end subroutine voro_init
 
-       integer(c_int), intent(out) :: n_in,  ierr
-       integer(c_int), dimension(n_cpu), intent(out) ::  n_neighbours
-       real(c_double), dimension(n_points_per_cpu), intent(out) :: volume
-       integer(c_int), dimension(n_points_per_cpu), intent(out) :: first_neighbours,last_neighbours
-       integer(c_int), dimension(n_points_per_cpu * max_neighbours * n_cpu), intent(out) :: neighbours_list
-       logical(c_bool), dimension(n_points_per_cpu), intent(out) :: was_cell_cut
-       logical(c_bool), dimension(n_points_per_cpu), intent(out) :: stellar_neighb
+     subroutine voro_compute(thread_id, n_in, ierr) bind(C, name='voro_compute_C')
+       use, intrinsic :: iso_c_binding
+       integer(c_int), intent(in), value :: thread_id ! 0 to n_threads-1
+       integer(c_int), intent(out) :: n_in, ierr
+     end subroutine voro_compute
 
-     end subroutine voro
+     subroutine voro_neighbours(n_points, first_neighbours, last_neighbours, n_neighbours_tot, ierr) &
+          bind(C, name='voro_neighbours_C')
+       use, intrinsic :: iso_c_binding
+       integer(c_int), intent(in), value :: n_points
+       integer(c_int), dimension(n_points), intent(out) :: first_neighbours, last_neighbours ! C indices
+       integer(c_int), intent(out) :: n_neighbours_tot, ierr
+     end subroutine voro_neighbours
+
+     subroutine voro_get_neighbours(n_neighbours_tot, neighbours_list) bind(C, name='voro_get_neighbours_C')
+       use, intrinsic :: iso_c_binding
+       integer(c_int), intent(in), value :: n_neighbours_tot
+       integer(c_int), dimension(n_neighbours_tot), intent(out) :: neighbours_list ! Fortran indices, walls < 0
+     end subroutine voro_get_neighbours
   end interface
 
   contains
@@ -218,33 +237,22 @@ module Voronoi_grid
     real :: time, mem
     integer :: n_in, n_neighbours_tot, ierr, alloc_status, k, j, n, itime, i
     integer(kind=8) :: time1, time2 ! same kind as time_tick (count rate depends on the kind)
-    integer :: icell, istar, n_sublimate, n_missing_cells, n_cells_per_cpu, nb_proc_voro
-    real(kind=dp), dimension(:), allocatable :: V_tmp
+    integer :: icell, istar, n_sublimate, n_missing_cells, n_in_thread, ierr_thread
     integer, dimension(:), allocatable :: first_neighbours,last_neighbours
-    integer, dimension(:), allocatable :: neighbours_list_loc
-    integer, dimension(:), allocatable :: n_neighbours ! n_cpus
-    logical(c_bool), dimension(:), allocatable :: was_cell_cut, was_cell_cut_tmp
-    logical(c_bool), dimension(:), allocatable :: star_neighb_tmp, star_neighb
+    logical(c_bool), dimension(:), allocatable :: was_cell_cut
+    logical(c_bool), dimension(:), allocatable :: star_neighb
     logical, dimension(:), allocatable :: do_tesselation
 
     logical :: is_outside_stars, lcompute
 
     real(kind=dp) :: dx, dy, dz, dist2
 
-    integer :: icell_start, icell_end, id, row, l, n_cells_before_stars, n_average_neighb_stars
+    integer :: id, l, n_cells_before_stars, n_average_neighb_stars
 
     real(kind=dp), parameter :: threshold = 3 ! defines at how many h cells will be cut
     character(len=2) :: unit
 
-    logical :: lrandom
-    integer, dimension(:), allocatable :: order,SPH_id2,SPH_original_id2
-    real(kind=dp), dimension(:), allocatable :: x_tmp2,y_tmp2,z_tmp2,h_tmp2
-
-    !if (nb_proc > 16) write(*,*) "Using 16 cores for Voronoi tesselation" ! Overheads dominate above 16 cores
-
-    nb_proc_voro = min(16,nb_proc)
-    allocate(n_neighbours(nb_proc_voro))
-    write(*,*) "Using ",nb_proc_voro," cores for Voronoi tesselation" ! Overheads dominate above 16 cores
+    write(*,*) "Using ",nb_proc," cores for Voronoi tesselation"
 
     ! Defining Platonic solid that will be used to cut the wierly shaped Voronoi cells
     call init_Platonic_Solid(12, threshold)
@@ -322,35 +330,10 @@ module Voronoi_grid
     enddo
     n_cells_before_stars = icell
     n_cells = icell
-    n_cells_per_cpu = (1.0*n_cells) / nb_proc_voro + 1
-
-
-    lrandom = .true.
-    if (lnot_random_Voronoi) lrandom = .false.
-
-    ! Randomizing particles
-    if (lrandom) then
-       allocate(x_tmp2(n_cells), y_tmp2(n_cells), z_tmp2(n_cells), h_tmp2(n_cells), &
-            SPH_id2(n_cells), SPH_original_id2(n_cells), order(n_cells), stat=alloc_status)
-       if (alloc_status /=0) call error("Allocation error Voronoi temp2 arrays")
-
-       order=[(i,i=1,n_cells)]
-       call Knuth_shuffle(order)
-
-       do icell=1, n_cells
-          i = order(icell)
-          x_tmp2(icell) = x_tmp(i)
-          y_tmp2(icell) = y_tmp(i)
-          z_tmp2(icell) = z_tmp(i)
-          h_tmp2(icell) = h_tmp(i)
-          SPH_id2(icell) = SPH_id(i)
-          SPH_original_id2(icell) = SPH_original_id(i)
-       enddo
-
-       x_tmp(1:n_cells) = x_tmp2(1:n_cells) ; y_tmp(1:n_cells) = y_tmp2 ; z_tmp(1:n_cells) = z_tmp2 ; h_tmp(1:n_cells) = h_tmp2
-       SPH_id(1:n_cells) = SPH_id2(1:n_cells) ; SPH_original_id(1:n_cells) = SPH_original_id2
-       deallocate(order,x_tmp2,y_tmp2,z_tmp2,h_tmp2,SPH_id2,SPH_original_id2)
-    endif
+    ! No shuffle of the points: the threads take the container blocks dynamically
+    ! (voro++_wrapper.cpp), so the load is balanced whatever the order of the points, and the
+    ! cells keep the order of the input points on every platform
+    if (lnot_random_Voronoi) write(*,*) "-not_random_Voronoi is not needed anymore: the points are never shuffled"
 
     if (n_sublimate > 0) then
        write(*,*) "Warning", n_sublimate, "particles are located too close to the stars,"
@@ -444,73 +427,25 @@ module Voronoi_grid
 
 
     if (lcompute) then
-       mem = 4. * n_cells * max_neighbours
-       if (mem > 1e9) then
-          mem = mem / 1024**3
-          unit = "GB"
-       else
-          mem = mem / 1024**2
-          unit = "MB"
-       endif
-       write(*,*) "Trying to allocate", mem, unit//" for temporary neighbours list"
-       alloc_status = 0
-       allocate(neighbours_list_loc(n_cells_per_cpu * max_neighbours * nb_proc_voro), stat=alloc_status)
-       if (alloc_status /=0) call error("Allocation error neighbours_list_loc")
-       neighbours_list_loc = 0
+       call voro_init(n_cells, limits, x_tmp, y_tmp, z_tmp, h_tmp, threshold, PS%n_faces, &
+            PS%vectors, PS%cutting_distance_o_h, n_stars, star(:)%icell-1, star(:)%r, nb_proc, &
+            volume, was_cell_cut, star_neighb, ierr) ! icell shifted by 1 for C
+       if (ierr /= 0) call error("Voro++ initialisation failed")
 
-       n_in = 0 ! We initialize value at 0 as we have a reduction + clause
-       !$omp parallel default(none) num_threads(nb_proc_voro) &
-       !$omp shared(n_cells,limits,x_tmp,y_tmp,z_tmp,h_tmp,nb_proc_voro,n_cells_per_cpu,star) &
-       !$omp shared(first_neighbours,last_neighbours,neighbours_list_loc,n_neighbours,PS) &
-       !$omp private(id,n,icell_start,icell_end,ierr) &
-       !$omp private(V_tmp,was_cell_cut_tmp,alloc_status,star_neighb_tmp) &
-       !$omp shared(volume,was_cell_cut,star_neighb, n_stars) &
-       !$omp reduction(+:n_in)
-       id = 1
-       !$ id = omp_get_thread_num() + 1
-       icell_start = (1.0_dp * (id-1)) / nb_proc_voro * n_cells + 1
-       icell_end = (1.0_dp * (id)) / nb_proc_voro * n_cells
-
-       ! Allocating results array
-       alloc_status = 0
-       allocate(V_tmp(n_cells), was_cell_cut_tmp(n_cells), star_neighb_tmp(n_cells), stat=alloc_status)
-       if (alloc_status /=0) call error("Allocation error before voro++ call")
-       star_neighb_tmp = .false. ! only set to true by voro++ (uninitialised cells were flagged at random)
-
-       call voro(n_cells,max_neighbours,limits,x_tmp,y_tmp,z_tmp,h_tmp, threshold, PS%n_faces, &
-            PS%vectors, PS%cutting_distance_o_h, icell_start-1,icell_end-1, id-1,nb_proc_voro,n_cells_per_cpu, &
-            n_in,V_tmp,first_neighbours,last_neighbours,n_neighbours,neighbours_list_loc,was_cell_cut_tmp,&
-            n_stars, star(:)%icell-1,star(:)%r,star_neighb_tmp, ierr) ! icell & id shifted by 1 for C
-       if (ierr /= 0) then
-          write(*,*) "Voro++ excited with an error", ierr, "thread #", id
-          write(*,*) "Exiting"
-          call exit(1)
-       endif
-
-       ! Merging outputs from various cores
-       n=icell_end-icell_start+1
-       volume(icell_start:icell_end) = V_tmp(1:n)
-       was_cell_cut(icell_start:icell_end) = was_cell_cut_tmp(1:n)
-       star_neighb(icell_start:icell_end) = star_neighb_tmp(1:n)
-
-       deallocate(V_tmp, was_cell_cut_tmp,star_neighb_tmp)
+       n_in = 0
+       ierr = 0
+       !$omp parallel default(none) num_threads(nb_proc) private(id, n_in_thread, ierr_thread) &
+       !$omp reduction(+:n_in) reduction(max:ierr)
+       id = 0
+       !$ id = omp_get_thread_num()
+       call voro_compute(id, n_in_thread, ierr_thread)
+       n_in = n_in + n_in_thread
+       ierr = max(ierr, ierr_thread)
        !$omp end parallel
+       if (ierr /= 0) call error("Voro++ tesselation failed")
 
-       !-----------------------------------------------------------
-       ! Merging the neighbour arrays from the different threads
-       !-----------------------------------------------------------
-       ! We need to shift the indices of the neighbours
-       do id=2, nb_proc_voro
-          icell_start = (1.0_dp * (id-1)) / nb_proc_voro * n_cells + 1
-          icell_end = (1.0_dp * (id)) / nb_proc_voro * n_cells
-
-          ! Pointers to the first and last neighbours of the cell
-          first_neighbours(icell_start:icell_end) = first_neighbours(icell_start:icell_end) + last_neighbours(icell_start-1) + 1
-          last_neighbours(icell_start:icell_end)  = last_neighbours(icell_start:icell_end)  + last_neighbours(icell_start-1) + 1
-       enddo
-
-       ! Compacting neighbours list
-       n_neighbours_tot = sum(n_neighbours)
+       call voro_neighbours(n_cells, first_neighbours, last_neighbours, n_neighbours_tot, ierr)
+       if (ierr /= 0) call error("Voro++ neighbour list failed")
        mem = 4. * n_neighbours_tot
        if (mem > 1e9) then
           mem = mem / 1024**3
@@ -524,17 +459,7 @@ module Voronoi_grid
        if (alloc_status /=0) call error("Allocation error neighbours list")
        ! first touch in parallel: read at random by every thread during the transport
        call first_touch_int(neighbours_list, size(neighbours_list,kind=int64), 0)
-
-       row = n_cells_per_cpu * max_neighbours ;
-       k = 0 ;
-       do id=1, nb_proc_voro
-          do i=1, n_neighbours(id)
-             k = k+1
-             neighbours_list(k) = neighbours_list_loc(row * (id-1) + i)
-          enddo
-       enddo
-       write(*,*) "Freeing temporary neighbours list"
-       deallocate(neighbours_list_loc)
+       call voro_get_neighbours(n_neighbours_tot, neighbours_list) ! also frees the voro++ structures
 
        if (check_previous_tesselation) then
           call save_Voronoi_tesselation(limits, n_in, n_neighbours_tot, first_neighbours, last_neighbours, &
@@ -654,6 +579,59 @@ module Voronoi_grid
 
   !**********************************************************
 
+  subroutine estimate_smoothing_length(n_points, x, y, z, mass, h)
+    ! Smoothing length of points given without one (Voronoi point files, -density_file), as in SPH:
+    ! h = hfact (m / rho)^(1/3), hfact = 1.2 (phantom), rho = mass of the n_neigh nearest points
+    ! (58: the neighbour number of hfact = 1.2 with the cubic spline kernel) over the volume of the
+    ! sphere reaching the farthest of them. h sets which cells the tesselation cuts (larger than
+    ! 3 h): cells at the edge of a dense region are bounded by the spacing of that region.
+
+    !$ use omp_lib
+    integer, intent(in) :: n_points
+    real(kind=dp), dimension(n_points), intent(in) :: x, y, z, mass
+    real(kind=dp), dimension(n_points), intent(out) :: h
+
+    integer, parameter :: n_neigh = 58
+    real(kind=dp), parameter :: hfact = 1.2_dp
+    real(kdkind), dimension(:,:), allocatable, target :: xyz
+    real(kdkind), dimension(3), target :: qv
+    type(kdtree2), pointer :: tree
+    type(kdtree2_result), dimension(n_neigh), target :: results
+    integer :: i, id, nn
+    real(kind=dp) :: r2max, rho
+
+    nn = min(n_neigh, n_points)
+    allocate(xyz(3,n_points))
+    xyz(1,:) = x(:) ; xyz(2,:) = y(:) ; xyz(3,:) = z(:)
+    tree => kdtree2_create(xyz, sort=.false., rearrange=.true.)
+    call deallocate_kdtree2_search()
+    call allocate_kdtree2_search(nb_proc)
+
+    id = 1
+    !$omp parallel do default(none) schedule(static) &
+    !$omp shared(n_points, nn, tree, xyz, mass, h) private(i, id, qv, results, r2max, rho)
+    do i=1, n_points
+       !$ id = omp_get_thread_num() + 1
+       qv(:) = xyz(:,i)
+       call kdtree2_n_nearest(id, tree, qv, nn, results)
+       r2max = maxval(results(1:nn)%dis) ! squared distance
+       if (r2max > 0.0_dp) then
+          rho = sum(mass(results(1:nn)%idx)) / (4.0_dp/3.0_dp * pi * r2max**1.5_dp)
+          h(i) = hfact * (mass(i) / rho)**(1.0_dp/3.0_dp)
+       else ! coincident points: no cutting
+          h(i) = 1e-6 * huge_dp
+       endif
+    enddo
+    !$omp end parallel do
+
+    call kdtree2_destroy(tree)
+    call deallocate_kdtree2_search()
+    deallocate(xyz)
+
+  end subroutine estimate_smoothing_length
+
+  !**********************************************************
+
   subroutine save_Voronoi_tesselation(limits, n_in, n_neighbours_tot, first_neighbours,last_neighbours,&
        neighbours_list,was_cell_cut,star_neighb)
 
@@ -671,7 +649,7 @@ module Voronoi_grid
     filename = trim(tmp_dir)//"_voronoi.tmp"
     open(1,file=filename,status='replace',form='unformatted')
     ! todo : add id for the SPH file : filename + sha1 ??  + limits !!
-    write(1) voronoi_sha1, limits, n_in, n_neighbours_tot
+    write(1) voronoi_sha1, limits, n_in, n_neighbours_tot, voronoi_cache_version
     write(1) volume, first_neighbours,last_neighbours, neighbours_list, was_cell_cut, star_neighb
     close(1)
 
@@ -701,6 +679,7 @@ module Voronoi_grid
     real :: mem
 
     character(len=40) :: voronoi_sha1, voronoi_sha1_saved
+    character(len=16) :: cache_version
     real(kind=dp), dimension(6) :: limits_saved
     character(len=2) :: unit
 
@@ -719,7 +698,17 @@ module Voronoi_grid
     endif
 
     ! read the saved Voronoi mesh
-    read(1,iostat=ios) voronoi_sha1_saved, limits_saved, n_in, n_neighbours_tot
+    read(1,iostat=ios) voronoi_sha1_saved, limits_saved, n_in, n_neighbours_tot, cache_version
+    if (ios /= 0) then ! older cache, without version: shuffled cells
+       write(*,*) "Tesselation cache from an older mcfost version"
+       close(unit=1)
+       return
+    endif
+    if (cache_version /= voronoi_cache_version) then
+       write(*,*) "Tesselation cache version "//trim(cache_version)//" instead of "//trim(voronoi_cache_version)
+       close(unit=1)
+       return
+    endif
     mem = 4. * n_neighbours_tot
     if (mem > 1e9) then
        mem = mem / 1024**3
@@ -1097,187 +1086,6 @@ module Voronoi_grid
     return
 
   end function distance_to_closest_wall_Voronoi
-
-  !----------------------------------------
-
-  subroutine cross_Voronoi_cell_vect(x,y,z, u,v,w, icell, previous_cell, x1,y1,z1, next_cell, s, s_contrib, s_void_before)
-
-    integer, intent(in) :: icell, previous_cell
-    real(kind=dp), intent(in) :: x,y,z, u,v,w
-
-    real(kind=dp), intent(out) :: x1, y1, z1, s, s_contrib, s_void_before
-    integer, intent(out) :: next_cell
-
-    integer :: i, id_n, l
-
-
-    integer, dimension(100) :: tab_id, tab_id_wall
-    real, dimension(3,100) :: n, p_r
-    real, dimension(100) :: den, num, s_tmp
-
-    ! n = normale a la face, p = point sur la face, r = position du photon, k = direction de vol
-    real, dimension(3) :: r, k, r_cell, r_neighbour
-
-    real, dimension(3) :: n1
-    real(kind=dp), dimension(3) :: delta_r
-    real :: s_tmp_wall, den1
-    real(kind=dp) :: b, c, delta, rac, s1, s2, h
-
-    integer :: n_neighbours, ifirst, ilast
-
-    logical :: lhit_wall, was_cut
-
-
-    r(1) = x ; r(2) = y ; r(3) = z
-    k(1) = u ; k(2) = v ; k(3) = w
-
-    ! We do all the access to Voronoi(icell) now
-    r_cell = Voronoi(icell)%xyz(:)
-    ifirst = Voronoi(icell)%first_neighbour
-    ilast = Voronoi(icell)%last_neighbour
-    was_cut = Voronoi(icell)%was_cut
-    h = Voronoi(icell)%h
-
-    s = 1e30 !huge_real
-    next_cell = 0
-
-    ! Counting number of neighbouring cells and walls
-    n_neighbours = 0
-    n_walls=0
-    lhit_wall = .false.
-
-    l=0
-    do i=ifirst,ilast
-       l = l+1
-       id_n = neighbours_list(i) ! id du voisin : values are all over the place : many cache misses
-
-       if (id_n==previous_cell) cycle
-
-       if (id_n > 0) then ! cell
-          if (l <= n_saved_neighbours) then ! we used an ordered array to limit cache misses
-             r_neighbour(:) = Voronoi_neighbour_xyz(:,l,icell)
-          else
-             r_neighbour(:) = Voronoi_xyz(:,id_n)
-          endif
-
-          n1(:) = r_neighbour(:) - r_cell(:) ! 1 normal vector
-          den1 = dot_product(n1, k)
-          if (den1 > 0) then ! we keep that cell and start filling some arrays
-             n_neighbours = n_neighbours + 1
-             tab_id(n_neighbours) = id_n
-
-             n(:,n_neighbours) = n1(:)
-             den(n_neighbours) = den1
-
-             p_r(:,n_neighbours) = 0.5 * (r_neighbour(:) + r_cell(:)) - r(:) ! we can save an operation here
-          endif
-       else
-          lhit_wall = .true.
-          n_walls = n_walls + 1
-          tab_id_wall(n_walls) = id_n
-       endif
-    enddo
-
-    ! Allocate arrays
-    !allocate(n(3,n_neighbours), p_r(3,n_neighbours), den(n_neighbours), num(n_neighbours), s_tmp(n_neighbours))
-
-    ! Array of vectors
-  !  do i=1,n_neighbours
-  !     id_n = tab_id(i)
-  !     !n(i,:) = Voronoi(id_n)%xyz(:) - Voronoi(icell)%xyz(:)
-  !     p_r(i,:) = 0.5 * (Voronoi(id_n)%xyz(:) + r_cell(:)) - r(:) ! we can save an operation here
-  !  enddo
-
-    num(1:n_neighbours) = n(1,1:n_neighbours) * p_r(1,1:n_neighbours) + &
-         n(2,1:n_neighbours) * p_r(2,1:n_neighbours) + n(3,1:n_neighbours) * p_r(3,1:n_neighbours)
-    s_tmp(1:n_neighbours) = num(1:n_neighbours)/den(1:n_neighbours)
-
-    s = huge(1.0)
-    do i=1,n_neighbours
-       if (s_tmp(i) > 0) then
-          if (s_tmp(i) < s) then
-             s = s_tmp(i)
-             next_cell = tab_id(i)
-          endif
-       endif
-    enddo
-
-    ! We test for walls now
-    if (lhit_wall) then
-       do i=1, n_walls
-          id_n = tab_id_wall(i)
-
-          s_tmp_wall = distance_to_wall(x,y,z, u,v,w, -id_n) ;
-
-          ! si c'est le wall d'entree : peut-etre a faire sauter en sauvegardant le wall d'entree
-          if (s_tmp_wall < 0.) s_tmp_wall = huge(1.0)
-
-          if (s_tmp_wall < s) then
-             s = s_tmp_wall
-             next_cell = id_n
-          endif
-       enddo
-    endif
-
-    x1 = x + u*s
-    y1 = y + v*s
-    z1 = z + w*s
-
-    if (next_cell == 0) then ! there is a rounding-off error somewehere
-       ! We correct the cell index and do not move the packet
-       x1 = x ; y1 = y ; z1 = z ; s = 0.0
-       if (is_in_volume(x,y,z)) then
-          call index_cell_voronoi(x,y,z, next_cell)
-          if (icell == next_cell) then ! that means we are out of the grid already
-             next_cell = -1 ! the exact index does not matter
-          endif
-       else
-          next_cell = -1 ! the exact index does not matter
-       endif
-    endif
-
-    if (was_cut) then
-       ! We check where the packet intersect the sphere of radius Voronoi(icell)%h * PS%cutting_distance_o_h
-       ! centered on the center of the cell
-       delta_r = r(:) - r_cell(:)
-       b = dot_product(delta_r,k)
-       c = dot_product(delta_r,delta_r) - (h * PS%cutting_distance_o_h)**2
-       delta = b*b - c
-
-       if (delta < 0.) then ! the packet never encounters the sphere
-          s_void_before = s
-          s_contrib = 0.0_dp
-       else ! the packet encounters the sphere
-          rac = sqrt(delta)
-          s1 = -b - rac
-          s2 = -b + rac
-
-          if (s1 < 0) then ! we already entered the sphere
-             if (s2 < 0) then ! we already exited the sphere
-                s_void_before = s
-                s_contrib = 0.0_dp
-             else ! We are still in the sphere and will exit it
-                s_void_before = 0.0_dp
-                s_contrib = min(s2,s)
-             endif
-          else ! We will enter in the sphere (both s1 and s2 are > 0)
-             if (s1 < s) then ! We will enter the sphere in this cell
-                s_void_before = s1
-                s_contrib = min(s2,s) - s1
-             else ! We will not enter the sphere in this sphere
-                s_void_before = s
-                s_contrib = 0.0_dp
-             endif
-          endif
-       endif ! delta < 0
-    else ! the cell was not cut
-       s_void_before = 0.0_dp
-       s_contrib = s
-    endif
-
-    return
-
-  end subroutine cross_Voronoi_cell_vect
 
   !----------------------------------------
 

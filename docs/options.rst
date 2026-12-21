@@ -44,7 +44,14 @@ Coupling with other codes
 
 ``-astrochem``: creates required files for Astrochem.
 
-``-phamtom`` : reads a phantom dump file.
+``-phantom <dump>`` : reads a phantom dump file.
+
+``-phantom-multi <n> <dump_1> ... <dump_n>`` (or ``-phantom-add``): reads n phantom dumps
+together, for instance the pieces of a dump split between several files. The particles of all
+the files are kept.
+
+``-phantom-avg <n> <dump_1> ... <dump_n>``: same as ``-phantom-multi``, but the mass of each
+particle is divided by n (average of the dumps). The sink particles are those of the first file.
 
 ``-gadget`` : reads a gadget-2 dump file.
 
@@ -52,6 +59,9 @@ Coupling with other codes
 
 ``-keep_particles <fraction>`` (default: 0.99): fraction of SPH particles to
 keep for the Voronoi tesselation.
+
+``-not_random_Voronoi``: obsolete, kept for compatibility. The points are no longer shuffled
+before the tesselation: Voronoi cell i always corresponds to input point i.
 
 File organisation
 -----------------

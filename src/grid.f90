@@ -300,7 +300,6 @@ subroutine setup_grid()
      lcylindrical = .false.
      lspherical = .false.
      cross_cell => cross_Voronoi_cell
-     !cross_cell => cross_Voronoi_cell_vect
      pos_em_cell => pos_em_cell_voronoi
      move_to_grid => move_to_grid_Voronoi
      index_cell => index_cell_voronoi

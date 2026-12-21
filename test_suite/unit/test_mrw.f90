@@ -38,7 +38,8 @@ program test_mrw
        cos_phi_lim, sin_phi_lim, volume, zmax
   use spherical_grid, only : cross_spherical_cell, index_cell_sph, distance_to_closest_wall_sph
   use Voronoi_grid, only : Voronoi, Voronoi_xyz, Voronoi_neighbour_xyz, neighbours_list, &
-       wall, n_walls, voro, init_Platonic_Solid, PS, cross_Voronoi_cell, &
+       wall, n_walls, voro_init, voro_compute, voro_neighbours, voro_get_neighbours, &
+       init_Platonic_Solid, PS, cross_Voronoi_cell, &
        distance_to_closest_wall_Voronoi
   use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
   use, intrinsic :: iso_c_binding, only : c_int, c_double, c_bool
@@ -748,13 +749,13 @@ contains
   subroutine test_voronoi_walls(L_scale)
     real(dp), intent(in) :: L_scale
 
-    integer, parameter :: np = 35, max_nb = 60
+    integer, parameter :: np = 35
     real(c_double), dimension(6) :: limits
     real(c_double), dimension(np) :: xv, yv, zv, hv, vol_c
-    integer(c_int), dimension(1) :: n_nb_cpu, stars_cell_c
+    integer(c_int), dimension(1) :: stars_cell_c
+    integer(c_int) :: n_nb_tot
     real(c_double), dimension(1) :: stars_rad_c
     integer(c_int), dimension(np) :: first_nb, last_nb
-    integer(c_int), dimension(np * max_nb) :: nb_list_tmp
     logical(c_bool), dimension(np) :: cut_c, star_nb_c
     integer(c_int) :: n_in, ierr
 
@@ -805,14 +806,14 @@ contains
     star(1)%x = 0.0_dp ; star(1)%y = 0.0_dp ; star(1)%z = 0.0_dp
     star(1)%r = 0.03_dp * L_scale
     star(1)%icell = np
-    stars_cell_c(1) = np - 1 ! C 0-based index for voro_C
+    stars_cell_c(1) = np - 1 ! C 0-based index for voro_init_C
     stars_rad_c(1) = star(1)%r
 
-    call voro(int(np, c_int), int(max_nb, c_int), limits, xv, yv, zv, hv, &
+    call voro_init(int(np, c_int), limits, xv, yv, zv, hv, &
          1.0e10_c_double, int(PS%n_faces, c_int), PS%vectors, PS%cutting_distance_o_h, &
-         0_c_int, int(np, c_int), 0_c_int, 1_c_int, int(np, c_int), &
-         n_in, vol_c, first_nb, last_nb, n_nb_cpu, nb_list_tmp, cut_c, &
-         1_c_int, stars_cell_c, stars_rad_c, star_nb_c, ierr)
+         1_c_int, stars_cell_c, stars_rad_c, 1_c_int, vol_c, cut_c, star_nb_c, ierr)
+    if (ierr == 0) call voro_compute(0_c_int, n_in, ierr)
+    if (ierr == 0) call voro_neighbours(int(np, c_int), first_nb, last_nb, n_nb_tot, ierr)
 
     call check(trim(label) // " voro++ tessellation succeeded", (ierr == 0) .and. (n_in == np))
 
@@ -827,8 +828,8 @@ contains
     wall(6)%x1 =  0.0 ; wall(6)%x2 =  0.0 ; wall(6)%x3 =  1.0 ; wall(6)%x4 = real(limits(6))
 
     allocate(Voronoi(np), Voronoi_xyz(3, np), Voronoi_neighbour_xyz(3, 0, np))
-    allocate(neighbours_list(n_nb_cpu(1)))
-    neighbours_list(:) = nb_list_tmp(1:n_nb_cpu(1))
+    allocate(neighbours_list(n_nb_tot))
+    call voro_get_neighbours(n_nb_tot, neighbours_list)
 
     do i = 1, np
        Voronoi(i)%xyz = [xv(i), yv(i), zv(i)]
