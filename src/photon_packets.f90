@@ -6,7 +6,7 @@ module photon_packets
   ! type-bound procedures and no polymorphism, so that the compilers keep the same code as with
   ! separate arguments (one reference instead of many).
   !
-  ! The packet time (path length since emission) is the hook for time-dependent transfer (X35).
+  ! The packet time ct (path length since emission) is the hook for time-dependent transfer (X35).
 
   use mcfost_env, only : dp
 
@@ -20,7 +20,9 @@ module photon_packets
      real(kind=dp) :: x = 0.0_dp, y = 0.0_dp, z = 0.0_dp  ! position [au]
      real(kind=dp) :: u = 0.0_dp, v = 0.0_dp, w = 0.0_dp  ! direction of flight (unit vector)
      real(kind=dp), dimension(4) :: Stokes = 0.0_dp       ! Stokes vector (I, Q, U, V), I = packet energy
-     real(kind=dp) :: t = 0.0_dp                          ! time since emission, as a path length c*t [au]
+     real(kind=dp) :: ct = 0.0_dp                         ! time since emission, as a path length c*t [au]:
+                                                          ! flight lengths (physical_length) and walk paths
+                                                          ! (MRW steps); absorption and re-emission are instantaneous
      integer :: lambda = 0                                ! wavelength index
      integer :: p_lambda = 1                              ! wavelength index of the opacity tables (1 if they do not depend on lambda)
      integer :: icell = 0                                 ! current cell

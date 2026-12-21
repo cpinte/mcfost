@@ -22,6 +22,8 @@ module optical_depth
 subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
   ! Integration by computing the position of the interface between cells
   ! Only updates the packet position if the photon does not exit the nebula (flag_sortie=1)
+  ! The packet time pkt%ct is updated with the position: it stays the time at pkt%x
+  ! (escaping packet: time at the last interaction, the arrival delay is pkt%ct - pkt%x . pkt%u)
   ! lstore_field = .false. : geometric use only (tau-surface map, dark zone), the radiation field
   ! is not stored along the path (default .true.)
   ! C. Pinte
@@ -37,7 +39,7 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
   logical, intent(in), optional :: lstore_field
 
   real(kind=dp) :: x0, y0, z0, x1, y1, z1, x_old, y_old, z_old, extr
-  real(kind=dp) :: l, tau, opacity, l_contrib, l_void_before
+  real(kind=dp) :: l, tau, opacity, l_contrib, l_void_before, lsum
   integer :: icell_in, icell_old, next_cell, previous_cell, icell_star, i_star
   integer, target :: icell0
 
@@ -65,6 +67,7 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
   icell0 = 0 ! to define previous_cell
 
   ltot = 0.0
+  lsum = 0.0_dp
 
   ! Calculates the scattering angles for the given propagation direction
   if (lstore.and.(.not.letape_th).and.lscatt_ray_tracing1) call angles_scatt_rt1(id,u,v,w)
@@ -112,6 +115,7 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
            ! and return it to the starting point
            icell = icell_old
            xio = x_old ; yio = y_old ; zio = z_old
+           pkt%ct = pkt%ct + lsum ! path to the dark zone; the return to x_old is not counted
            flag_sortie= .false.
            return
         endif
@@ -149,6 +153,7 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
         extr=extr-tau
         ltot=ltot+l
      endif
+     lsum = lsum + l ! packet time, double precision (ltot is single precision)
 
      ! Store the radiation fields
      if (lcell_not_empty.and.lstore) call save_radiation_field(id,lambda,p_lambda, icell0, Stokes, l_contrib, &
@@ -160,6 +165,7 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
         xio=x0+l*u
         yio=y0+l*v
         zio=z0+l*w
+        pkt%ct = pkt%ct + lsum
 
         icell = icell0
 

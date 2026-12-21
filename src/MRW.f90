@@ -308,7 +308,8 @@ contains
   !----------------------------------------------
 
   subroutine make_MRW_step(id, pkt, d, chi_trans, ct, z_extrap)
-    ! Moves the packet to the surface of the sphere of radius d and draws its exit direction
+    ! Moves the packet to the surface of the sphere of radius d and draws its exit direction;
+    ! ct: path in the walk [AU], added to the packet time
     ! z_extrap: extrapolation length [transport mean free paths], default z_extrap_MRW
 
     use naleat, only : random_isotropic_direction
@@ -339,6 +340,7 @@ contains
     if (present(z_extrap)) z_ex = z_extrap
     y_sample = sample_zeta(id)
     ct = -log(y_sample) * cst_ct * chi_trans * (d + z_ex / chi_trans)**2
+    pkt%ct = pkt%ct + ct
 
     return
 
@@ -438,7 +440,7 @@ contains
     ! (as make_MRW_step, z_extrap_MRW) competing with the leak into the thin band, exponential with
     ! rate sigma_leak [AU^-1]. Escape: the packet is moved to the sphere surface, exit law.
     ! Leak (lleak): the packet is moved to its survival-conditioned position at the leak time,
-    ! isotropic direction. ct: path in the walk [AU]
+    ! isotropic direction. ct: path in the walk [AU], added to the packet time
     use naleat, only : stream, random_isotropic_direction
 #include "sprng_f.h"
 
@@ -476,6 +478,7 @@ contains
        pkt%z = pkt%z + wn * d
        call sample_exit_direction(id, un, vn, wn, pkt%u, pkt%v, pkt%w, d * chi_trans)
     endif
+    pkt%ct = pkt%ct + ct
 
   end subroutine make_MRW_step_cutoff
 

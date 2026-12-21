@@ -1347,7 +1347,7 @@ subroutine run_sed_mc()
               pkt%flag_star = .false.
               pkt%flag_scatt = .false.
               pkt%alive = .true.
-              pkt%t = 0.0_dp
+              pkt%ct = 0.0_dp
 
               if (.not.lintersect) then
                  cycle photon_ISM
@@ -1474,7 +1474,7 @@ subroutine emit_packet(id, pkt, lintersect)
   lintersect = .true.
   pkt%flag_scatt = .false.
   pkt%alive = .true.
-  pkt%t = 0.0_dp
+  pkt%ct = 0.0_dp
 
   rand = sprng(stream(id))
   if (rand <= frac_E_stars(lambda)) then ! Emission depuis �toile
