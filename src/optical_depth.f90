@@ -12,31 +12,26 @@ module optical_depth
   use density
   use stars, only : intersect_stars, star_rad
   use opacity_atom, only : opacity_atom_bb_loc, contopac_atom_loc, Itot, psi
+  use photon_packets, only : photon_packet
 
   implicit none
 
 
   contains
 
-subroutine physical_length(id,lambda,p_lambda,Stokes,icell,xio,yio,zio,u,v,w,flag_star,flag_direct_star,&
-     extrin,ltot,flag_sortie,lpacket_alive)
+subroutine physical_length(id,pkt,extrin,ltot,flag_sortie)
   ! Integration by computing the position of the interface between cells
-  ! Only updates xio, ... if the photon does not exit the nebula (flag_sortie=1)
+  ! Only updates the packet position if the photon does not exit the nebula (flag_sortie=1)
   ! C. Pinte
   ! 05/02/05
 
   implicit none
 
-  integer, intent(in) :: id,lambda, p_lambda
-  integer, intent(inout) :: icell
-  real(kind=dp), dimension(4), intent(in) :: Stokes
-  logical, intent(in) :: flag_star, flag_direct_star
-  real(kind=dp), intent(inout) :: u,v,w
+  integer, intent(in) :: id
+  type(photon_packet), intent(inout) :: pkt
   real, intent(in) :: extrin
-  real(kind=dp), intent(inout) :: xio,yio,zio
   real, intent(out) :: ltot
   logical, intent(out) :: flag_sortie
-  logical, intent(inout) :: lpacket_alive
 
   real(kind=dp) :: x0, y0, z0, x1, y1, z1, x_old, y_old, z_old, extr
   real(kind=dp) :: l, tau, opacity, l_contrib, l_void_before
@@ -46,6 +41,10 @@ subroutine physical_length(id,lambda,p_lambda,Stokes,icell,xio,yio,zio,u,v,w,fla
   logical :: lcell_not_empty, lstop, lintersect_stars
 
   integer, pointer :: p_icell
+
+  associate(lambda => pkt%lambda, p_lambda => pkt%p_lambda, icell => pkt%icell, Stokes => pkt%Stokes, &
+       xio => pkt%x, yio => pkt%y, zio => pkt%z, u => pkt%u, v => pkt%v, w => pkt%w, &
+       flag_star => pkt%flag_star, flag_direct_star => pkt%flag_direct_star, lpacket_alive => pkt%alive)
 
   lstop = .false.
   flag_sortie = .false.
@@ -176,6 +175,7 @@ subroutine physical_length(id,lambda,p_lambda,Stokes,icell,xio,yio,zio,u,v,w,fla
      endif ! lstop
 
   enddo ! Infinite loop
+  end associate
   write(*,*) "BUG"
   return
 
@@ -1450,15 +1450,12 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
   real(kind=dp) :: x0, y0, z0, u0, v0, w0
   real :: total_sum, angle, dvol1, phi, r0
 
-  logical :: flag_direct_star = .false.
-  logical :: flag_star = .false.
-  logical :: flag_sortie, lpacket_alive
+  logical :: flag_sortie
 
   real(kind=dp), dimension(4) :: Stokes
+  type(photon_packet) :: pkt
 
   integer, pointer :: p_icell
-
-  lpacket_alive = .true.
 
   if (lvariable_dust) then
      p_icell => icell
@@ -1546,8 +1543,9 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
               v0=0.0
               w0=sin(angle)
               Stokes(:) = 0.0_dp ; !Stokes(1) = 1.0_dp ; ! Why was it at 1?? it messes up the radiation fields!!!
-              call physical_length(id,lambda,p_lambda,Stokes,icell, x0,y0,z0,u0,v0,w0, &
-                   flag_star,flag_direct_star,tau_max,dvol1,flag_sortie,lpacket_alive)
+              pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, Stokes=Stokes, &
+                   lambda=lambda, p_lambda=p_lambda, icell=icell)
+              call physical_length(id,pkt,tau_max,dvol1,flag_sortie)
               if (.not.flag_sortie) then ! the photon does not exit
                  ! the cell and those below are in the dark zone
                  do jj=1,j
@@ -1579,8 +1577,9 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
                  v0=0.0
                  w0=sin(angle)
                  Stokes(:) = 0.0_dp ; Stokes(1) = 1.0_dp ;
-                 call physical_length(id,lambda,p_lambda,Stokes,icell,x0,y0,z0,u0,v0,w0, &
-                      flag_star,flag_direct_star,tau_max,dvol1,flag_sortie,lpacket_alive)
+                 pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, Stokes=Stokes, &
+                      lambda=lambda, p_lambda=p_lambda, icell=icell)
+                 call physical_length(id,pkt,tau_max,dvol1,flag_sortie)
                  if (.not.flag_sortie) then ! the photon does not exit
                     ! the cell and those below are in the dark zone
                     do jj=1,j
@@ -1609,8 +1608,9 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
                  v0=0.0
                  w0=sin(angle)
                  Stokes(:) = 0.0_dp ; Stokes(1) = 1.0_dp ;
-                 call physical_length(id,lambda,p_lambda,Stokes,icell,x0,y0,z0,u0,v0,w0, &
-                      flag_star,flag_direct_star,tau_max,dvol1,flag_sortie,lpacket_alive)
+                 pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, Stokes=Stokes, &
+                      lambda=lambda, p_lambda=p_lambda, icell=icell)
+                 call physical_length(id,pkt,tau_max,dvol1,flag_sortie)
                  if (.not.flag_sortie) then ! the photon does not exit
                     ! the cell and those below are in the dark zone
                     do jj=1,-1

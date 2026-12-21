@@ -1594,12 +1594,12 @@ subroutine propagate_packet(id, pkt)
   ! variable rounds to 1.0 for 3e-8 of the draws (>= 1 - 2**-25)
   real(kind=dp) :: rand, rand2, rand_tau
 
-  logical :: flag_direct_star, flag_sortie
+  logical :: flag_sortie
 
   associate(lambda => pkt%lambda, p_lambda => pkt%p_lambda, icell => pkt%icell, &
        x => pkt%x, y => pkt%y, z => pkt%z, u => pkt%u, v => pkt%v, w => pkt%w, Stokes => pkt%Stokes, &
-       flag_star => pkt%flag_star, flag_ISM => pkt%flag_ISM, flag_scatt => pkt%flag_scatt, &
-       lpacket_alive => pkt%alive)
+       flag_star => pkt%flag_star, flag_direct_star => pkt%flag_direct_star, flag_ISM => pkt%flag_ISM, &
+       flag_scatt => pkt%flag_scatt, lpacket_alive => pkt%alive)
 
   flag_scatt = .false.
   flag_sortie = .false.
@@ -1733,7 +1733,7 @@ subroutine propagate_packet(id, pkt)
 
      ! now that MRW is done, we perform the normal propagation
      icell_old = icell
-     call physical_length(id,lambda,p_lambda,Stokes,icell,x,y,z,u,v,w,flag_star,flag_direct_star,tau,dvol,flag_sortie,lpacket_alive)
+     call physical_length(id,pkt,tau,dvol,flag_sortie)
      if (icell == icell_old) then
         n_iteractions_in_cell = n_iteractions_in_cell + 1
         !write(*,*) "icell=", icell, n_iteractions_in_cell
@@ -2518,16 +2518,15 @@ subroutine compute_tau_surface_map(lambda,tau,ibin,iaz)
   real(kind=dp), dimension(3) :: uvw, x_plan_image, x, y_plan_image, center, dx, dy, Icorner
   real(kind=dp), dimension(3,nb_proc) :: pixelcenter
 
-  integer :: i,j, id, p_lambda, icell
+  integer :: i,j, id, p_lambda
 
   real :: ltot
-  real(kind=dp) :: l, taille_pix, x0, y0, z0, u0, v0, w0
-  logical :: lintersect, flag_star, flag_direct_star, flag_sortie, lpacket_alive
+  real(kind=dp) :: l, taille_pix, x0, y0, z0
+  logical :: lintersect, flag_sortie
 
-  real(kind=dp), dimension(4) :: Stokes
+  type(photon_packet) :: pkt
 
   p_lambda=lambda
-  Stokes(1) = 1 ; Stokes(2:4) = 0.
 
   ! Viewing direction for ray-tracing
   u = tab_u_RT(ibin,iaz) ;  v = tab_v_RT(ibin,iaz) ;  w = tab_w_RT(ibin) ;
@@ -2568,8 +2567,7 @@ subroutine compute_tau_surface_map(lambda,tau,ibin,iaz)
   ! Loop over image pixels
   !$omp parallel &
   !$omp default(none) &
-  !$omp private(i,j,id,Stokes,icell,lintersect,x0,y0,z0,u0,v0,w0) &
-  !$omp private(flag_star,flag_direct_star,ltot,flag_sortie,lpacket_alive) &
+  !$omp private(i,j,id,pkt,lintersect,ltot,flag_sortie) &
   !$omp shared(tau,Icorner,lambda,P_lambda,pixelcenter,dx,dy,u,v,w) &
   !$omp shared(taille_pix,npix_x,npix_y,ibin,iaz,tau_surface_map,move_to_grid)
   id = 1 ! For sequential code
@@ -2581,26 +2579,23 @@ subroutine compute_tau_surface_map(lambda,tau,ibin,iaz)
         ! Bottom-left corner of the pixel
         pixelcenter(:,id) = Icorner(:) + (i-0.5_dp) * dx(:) + (j-0.5_dp) * dy(:)
 
-        x0 = pixelcenter(1,id)
-        y0 = pixelcenter(2,id)
-        z0 = pixelcenter(3,id)
-
-        ! Ray tracing: propagating in the other direction
-        u0 = -u ; v0 = -v ; w0 = -w
+        ! Stokes = 0: physical_length stores the radiation field along the path, and a non-zero
+        ! energy would add a spurious source to the scattered-light images
+        pkt = photon_packet(x = pixelcenter(1,id), y = pixelcenter(2,id), z = pixelcenter(3,id), &
+             u = -u, v = -v, w = -w, & ! Ray tracing: propagating in the other direction
+             Stokes = 0.0_dp, lambda = lambda, p_lambda = p_lambda)
 
         ! Go to the grid edge: reverse propagation
-        call move_to_grid(id, x0,y0,z0,u0,v0,w0, icell,lintersect)
+        call move_to_grid(id, pkt%x,pkt%y,pkt%z,pkt%u,pkt%v,pkt%w, pkt%icell,lintersect)
 
         if (lintersect) then ! If hitting the grid, potentially have flux
-           lpacket_alive = .true.
-           call physical_length(id,lambda,p_lambda,Stokes,icell,x0,y0,z0,u0,v0,w0, &
-                flag_star,flag_direct_star,tau,ltot,flag_sortie,lpacket_alive)
+           call physical_length(id,pkt,tau,ltot,flag_sortie)
            if (flag_sortie) then ! We do not reach the surface tau=1
               tau_surface_map(i,j,ibin,iaz,:,id) = 0.0
            else
-              tau_surface_map(i,j,ibin,iaz,1,id) = x0
-              tau_surface_map(i,j,ibin,iaz,2,id) = y0
-              tau_surface_map(i,j,ibin,iaz,3,id) = z0
+              tau_surface_map(i,j,ibin,iaz,1,id) = pkt%x
+              tau_surface_map(i,j,ibin,iaz,2,id) = pkt%y
+              tau_surface_map(i,j,ibin,iaz,3,id) = pkt%z
            endif
         else ! We do not reach the disk
            tau_surface_map(i,j,ibin,iaz,:,id) = 0.0

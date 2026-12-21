@@ -25,6 +25,7 @@ module photon_packets
      integer :: p_lambda = 1                              ! wavelength index of the opacity tables (1 if they do not depend on lambda)
      integer :: icell = 0                                 ! current cell
      logical :: flag_star = .false.                       ! emitted by a star, not yet absorbed
+     logical :: flag_direct_star = .false.                ! emitted by a star, not yet scattered or absorbed
      logical :: flag_ISM = .false.                        ! emitted by the interstellar radiation field, not yet absorbed
      logical :: flag_scatt = .false.                      ! last interaction was a scattering
      logical :: alive = .true.                            ! false if the packet was killed (dark zone, negligible energy)
