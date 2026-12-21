@@ -887,8 +887,7 @@ subroutine mc_photon_loop(lambda_in, n_photons2, n_phot_lim, nnfot1_start, laffi
 
         ! The packet has now exited : on le met dans le bon capteur
         if (pkt%alive.and.(.not.pkt%flag_ISM)) then
-           call capteur(id,pkt%lambda,pkt%icell,pkt%x,pkt%y,pkt%z,pkt%u,pkt%v,pkt%w,pkt%Stokes, &
-                pkt%flag_star,pkt%flag_scatt,capt)
+           call capteur(id, pkt, capt)
            if (capt == capt_sup) n_phot_sed2 = n_phot_sed2 + 1.0_dp ! number of photons received for step 2
         endif
      enddo photon !nnfot2
@@ -1643,7 +1642,7 @@ subroutine propagate_packet(id, pkt)
               if (chi_tr_MRW(lambda, p_icell) * kappa_factor(icell) * d_step >= gamma_cut_MRW) then
                  call compute_MRW_band_opacities(id, icell, d_step, chi_trans_cell, kappa_abs_ref, sigma_leak)
                  if (d_step * chi_trans_cell > gamma_MRW) then
-                    call make_MRW_step_cutoff(id, x, y, z, u, v, w, d_step, chi_trans_cell, sigma_leak, ct, lleak)
+                    call make_MRW_step_cutoff(id, pkt, d_step, chi_trans_cell, sigma_leak, ct, lleak)
                     n_MRW_walks(id) = n_MRW_walks(id) + 1
                     if (lleak) n_MRW_leaks(id) = n_MRW_leaks(id) + 1
 
@@ -1678,9 +1677,9 @@ subroutine propagate_packet(id, pkt)
 
                     d_step = (1.0_dp - mrw_wall_safety) * d
                     if ((mrw_chain_mode == 2) .and. (step_count > 1)) then
-                       call make_MRW_step(id, x, y, z, u, v, w, d_step, chi_trans_cell, ct, 0.0_dp)
+                       call make_MRW_step(id, pkt, d_step, chi_trans_cell, ct, 0.0_dp)
                     else
-                       call make_MRW_step(id, x, y, z, u, v, w, d_step, chi_trans_cell, ct, z_extrap_MRW)
+                       call make_MRW_step(id, pkt, d_step, chi_trans_cell, ct, z_extrap_MRW)
                     endif
 
                     ! Continuous path-length absorption deposition (matching save_radiation_field)

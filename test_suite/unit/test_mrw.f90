@@ -27,6 +27,7 @@ program test_mrw
        deallocate_temperature_calculation, init_reemission, Temp_finale, &
        compute_MRW_opacities, eval_MRW_opacities_at_T, im_reemission_LTE
   use naleat, only : init_random_streams
+  use photon_packets, only : photon_packet
   use MRW, only : n, zeta, y_MRW, gamma_MRW, cumulative_zeta_from_y, &
        initialize_cumulative_zeta, interp_y_from_zeta, make_MRW_step, &
        sample_exit_direction, exit_cosine, z_extrap_MRW, mrw_wall_safety, n_min_interactions_MRW, n_mrw_step_max
@@ -69,6 +70,20 @@ program test_mrw
   if (n_fail > 0) stop 1
 
 contains
+
+  subroutine MRW_step_xyz(id, x, y, z, u, v, w, d, chi_trans, ct)
+    ! make_MRW_step on separate position and direction variables
+    integer, intent(in) :: id
+    real(dp), intent(inout) :: x, y, z
+    real(dp), intent(out) :: u, v, w, ct
+    real(dp), intent(in) :: d, chi_trans
+    type(photon_packet) :: pkt
+
+    pkt%x = x ; pkt%y = y ; pkt%z = z
+    call make_MRW_step(id, pkt, d, chi_trans, ct)
+    x = pkt%x ; y = pkt%y ; z = pkt%z
+    u = pkt%u ; v = pkt%v ; w = pkt%w
+  end subroutine MRW_step_xyz
 
   subroutine check(name, cond, msg)
     character(len=*), intent(in) :: name
@@ -207,7 +222,7 @@ contains
 
     do i = 1, n_mc
        x = x0 ; y = y0 ; z = z0
-       call make_MRW_step(1, x, y, z, u, v, w, R0, chi, ct)
+       call MRW_step_xyz(1, x, y, z, u, v, w, R0, chi, ct)
        if (.not. (ieee_is_finite(x) .and. ieee_is_finite(y) .and. ieee_is_finite(z) .and. &
             ieee_is_finite(u) .and. ieee_is_finite(v) .and. ieee_is_finite(w) .and. &
             ieee_is_finite(ct) .and. (ct >= 0.0_dp))) then
@@ -279,7 +294,7 @@ contains
           d_rem = R_macro - r_cur
           if (d_rem * chi <= gamma_MRW) exit
           R0 = 0.5_dp * d_rem
-          call make_MRW_step(1, x, y, z, u, v, w, R0, chi, ct)
+          call MRW_step_xyz(1, x, y, z, u, v, w, R0, chi, ct)
           sum_ct = sum_ct + ct
           sum_R02 = sum_R02 + R0 * R0
           sum_ct_exp = sum_ct_exp + 0.5_dp * (R0 + z_extrap_MRW / chi)**2 * chi
@@ -333,7 +348,7 @@ contains
     sum_ct = 0.0_dp ; sum_mu_mrw = 0.0_dp ; sum_mu2_mrw = 0.0_dp
     do i = 1, n_step
        x = 0.0_dp ; y = 0.0_dp ; z = 0.0_dp
-       call make_MRW_step(1, x, y, z, u, v, w, gam, 1.0_dp, ct)
+       call MRW_step_xyz(1, x, y, z, u, v, w, gam, 1.0_dp, ct)
        sum_ct = sum_ct + ct
        mu_e = (x * u + y * v + z * w) / gam
        sum_mu_mrw = sum_mu_mrw + mu_e
@@ -569,7 +584,7 @@ contains
           do hop = 1, 500
              d_wall = distance_to_closest_wall_cyl(icell, xr, yr, zr)
              if (d_wall * 1.0e4_dp <= gamma_MRW) exit
-             call make_MRW_step(1, xr, yr, zr, u, v, w, (1.0_dp - 1.0e-6_dp) * d_wall, 1.0e4_dp, l_step)
+             call MRW_step_xyz(1, xr, yr, zr, u, v, w, (1.0_dp - 1.0e-6_dp) * d_wall, 1.0e4_dp, l_step)
              call index_cell_cyl(xr, yr, zr, c_chk)
              if (c_chk /= icell) then
                 ok_contain = .false.
@@ -731,7 +746,7 @@ contains
           do hop = 1, 500
              d_wall = distance_to_closest_wall_sph(icell, xr, yr, zr)
              if (d_wall * 1.0e4_dp <= gamma_MRW) exit
-             call make_MRW_step(1, xr, yr, zr, u, v, w, (1.0_dp - 1.0e-6_dp) * d_wall, 1.0e4_dp, l_step)
+             call MRW_step_xyz(1, xr, yr, zr, u, v, w, (1.0_dp - 1.0e-6_dp) * d_wall, 1.0e4_dp, l_step)
              call index_cell_sph(xr, yr, zr, c_chk)
              if (c_chk /= icell) then
                 ok_contain = .false.
@@ -1535,7 +1550,7 @@ contains
        d_wall = distance_to_closest_wall_cyl(icell_test, x, y, z)
        if (d_wall * chi_trans_cell <= gamma_MRW) exit
        d_step = (1.0_dp - mrw_wall_safety) * d_wall
-       call make_MRW_step(1, x, y, z, u, v, w, d_step, chi_trans_cell, ct)
+       call MRW_step_xyz(1, x, y, z, u, v, w, d_step, chi_trans_cell, ct)
 
        call index_cell_cyl(x, y, z, c_chk)
        if (c_chk /= icell_test) ok_contain = .false.
@@ -1563,7 +1578,7 @@ contains
        d_wall = distance_to_closest_wall_cyl(icell_test, x, y, z)
        if (d_wall * chi_trans_cell <= gamma_MRW) exit
        d_step = (1.0_dp - mrw_wall_safety) * d_wall
-       call make_MRW_step(1, x, y, z, u, v, w, d_step, chi_trans_cell, ct)
+       call MRW_step_xyz(1, x, y, z, u, v, w, d_step, chi_trans_cell, ct)
 
        call index_cell_cyl(x, y, z, c_chk)
        if (c_chk /= icell_test) ok_contain = .false.
@@ -1588,7 +1603,7 @@ contains
        d_wall = distance_to_closest_wall_sph(icell_test, x, y, z)
        if (d_wall * chi_trans_cell <= gamma_MRW) exit
        d_step = (1.0_dp - mrw_wall_safety) * d_wall
-       call make_MRW_step(1, x, y, z, u, v, w, d_step, chi_trans_cell, ct)
+       call MRW_step_xyz(1, x, y, z, u, v, w, d_step, chi_trans_cell, ct)
 
        call index_cell_sph(x, y, z, c_chk)
        if (c_chk /= icell_test) ok_contain = .false.
@@ -1608,7 +1623,7 @@ contains
        d_wall = min(50.0_dp - abs(x), 50.0_dp - abs(y), 50.0_dp - abs(z))
        if (d_wall * chi_trans_cell <= gamma_MRW) exit
        d_step = (1.0_dp - mrw_wall_safety) * d_wall
-       call make_MRW_step(1, x, y, z, u, v, w, d_step, chi_trans_cell, ct)
+       call MRW_step_xyz(1, x, y, z, u, v, w, d_step, chi_trans_cell, ct)
 
        if (d_wall <= 0.0_dp) ok_dist = .false.
     enddo
@@ -1642,7 +1657,7 @@ contains
     do step = 1, 15
        call compute_MRW_opacities(1, 2, chi_trans_cell, kappa_abs_ref)
        d_step = 0.5_dp
-       call make_MRW_step(1, x, y, z, u, v, w, d_step, chi_trans_cell, ct)
+       call MRW_step_xyz(1, x, y, z, u, v, w, d_step, chi_trans_cell, ct)
 
        xKJ_abs(2, 1) = xKJ_abs(2, 1) + kappa_abs_ref * ct * stokes_pkt(1)
        xN_abs(2, 1, 1) = xN_abs(2, 1, 1) + 1.0_dp
@@ -1662,7 +1677,7 @@ contains
     ! Verify lsave_n_packet_per_cell = .false. suppresses xN_abs counting
     lsave_n_packet_per_cell = .false.
     call compute_MRW_opacities(1, 2, chi_trans_cell, kappa_abs_ref)
-    call make_MRW_step(1, x, y, z, u, v, w, 0.1_dp, chi_trans_cell, ct)
+    call MRW_step_xyz(1, x, y, z, u, v, w, 0.1_dp, chi_trans_cell, ct)
     xKJ_abs(2, 1) = xKJ_abs(2, 1) + kappa_abs_ref * ct * stokes_pkt(1)
     if (lsave_n_packet_per_cell) xN_abs(2, 1, 1) = xN_abs(2, 1, 1) + 1.0_dp
     call check("MRW lsave_n_packet_per_cell=F suppresses xN_abs update", &
@@ -1723,7 +1738,7 @@ contains
           if (d_wall * 20.0_dp <= gamma_MRW) exit
 
           d_step = (1.0_dp - mrw_wall_safety) * d_wall
-          call make_MRW_step(1, x, y, z, u, v, w, d_step, 20.0_dp, ct)
+          call MRW_step_xyz(1, x, y, z, u, v, w, d_step, 20.0_dp, ct)
 
           if (abs(x) >= 2.0_dp .or. abs(y) >= 2.0_dp .or. abs(z) >= 2.0_dp) ok_contain = .false.
 

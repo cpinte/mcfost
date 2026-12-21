@@ -19,6 +19,7 @@ module output
   use thermal_emission, only : L_packet_th
   use density
   use atom_type, only : n_atoms, atoms, atomtype
+  use photon_packets, only : photon_packet
 
   implicit none
   save
@@ -320,20 +321,23 @@ end subroutine deallocate_origin
 
 !**********************************************************************
 
-subroutine capteur(id,lambda,icell,xin,yin,zin,uin,vin,win,stokin,flag_star,flag_scatt, capt)
+subroutine capteur(id, pkt, capt)
+  ! Bins an escaping packet in the SED or image (direction, position, wavelength, origin)
 
   implicit none
 
-  real(kind=dp), intent(in) ::  xin,yin,zin, uin,vin,win
-  integer, intent(in) :: id, lambda, icell
-  real(kind=dp), dimension(4), intent(in)  :: stokin
-  logical, intent(in) :: flag_star, flag_scatt
+  integer, intent(in) :: id
+  type(photon_packet), intent(in) :: pkt
   integer, intent(out) :: capt
 
   real(kind=dp), dimension(4)  :: stok
   real(kind=dp) ::  x1,y1,z1,u1,v1,w1, xprim, yprim, zprim, ytmp, ztmp, size_pix
   integer :: c_phi, imap1, jmap1, imap2, jmap2, deltapix_x, deltapix_y, maxigrid
 
+
+  associate(lambda => pkt%lambda, icell => pkt%icell, xin => pkt%x, yin => pkt%y, zin => pkt%z, &
+       uin => pkt%u, vin => pkt%v, win => pkt%w, stokin => pkt%Stokes, &
+       flag_star => pkt%flag_star, flag_scatt => pkt%flag_scatt)
 
   maxigrid = max(npix_x, npix_y)
   if (npix_x == npix_y) then
@@ -623,6 +627,7 @@ subroutine capteur(id,lambda,icell,xin,yin,zin,uin,vin,win,stokin,flag_star,flag
      endif ! photon type
   endif
 
+  end associate
   return
 
 end subroutine capteur
