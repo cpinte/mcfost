@@ -46,9 +46,18 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie)
 
   integer, pointer :: p_icell
 
-  associate(lambda => pkt%lambda, p_lambda => pkt%p_lambda, icell => pkt%icell, Stokes => pkt%Stokes, &
-       xio => pkt%x, yio => pkt%y, zio => pkt%z, u => pkt%u, v => pkt%v, w => pkt%w, &
-       flag_star => pkt%flag_star, flag_direct_star => pkt%flag_direct_star, lpacket_alive => pkt%alive)
+  ! Local copies of the packet: the cell loop works on plain local variables (no aliasing),
+  ! the packet is updated at the returns where it changes
+  integer :: lambda, p_lambda, icell
+  real(kind=dp) :: xio, yio, zio, u, v, w
+  real(kind=dp), dimension(4) :: Stokes
+  logical :: flag_star, flag_direct_star
+
+  lambda = pkt%lambda ; p_lambda = pkt%p_lambda ; icell = pkt%icell
+  xio = pkt%x ; yio = pkt%y ; zio = pkt%z
+  u = pkt%u ; v = pkt%v ; w = pkt%w
+  Stokes = pkt%Stokes
+  flag_star = pkt%flag_star ; flag_direct_star = pkt%flag_direct_star
 
   lstop = .false.
   flag_sortie = .false.
@@ -94,7 +103,7 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie)
      endif
      if (lintersect_stars) then
         if (icell0 == icell_star) then
-           lpacket_alive = .false.
+           pkt%alive = .false.
            flag_sortie = .true.
            return
         endif
@@ -112,6 +121,9 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie)
            icell = icell_old
            xio = x_old ; yio = y_old ; zio = z_old
            pkt%ct = pkt%ct + lsum ! path to the dark zone; the return to x_old is not counted
+           pkt%u = u ; pkt%v = v ; pkt%w = w
+           pkt%x = xio ; pkt%y = yio ; pkt%z = zio
+           pkt%icell = icell
            flag_sortie= .false.
            return
         endif
@@ -179,11 +191,12 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie)
            endif
         endif ! todo: nothing is done in the Voronoi case ???
 
+        pkt%x = xio ; pkt%y = yio ; pkt%z = zio
+        pkt%icell = icell
         return
      endif ! lstop
 
   enddo ! Infinite loop
-  end associate
   write(*,*) "BUG"
   return
 
