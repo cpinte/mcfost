@@ -1578,7 +1578,7 @@ subroutine propagate_packet(id, pkt)
   use radiation_field, only : xKJ_abs, xN_abs
 
   integer, intent(in) :: id
-  type(photon_packet), target, intent(inout) :: pkt
+  type(photon_packet), intent(inout) :: pkt
 
   real(kind=dp), dimension(4,4) :: M
   real(kind=dp) :: u1,v1,w1, phi, cospsi
@@ -1587,7 +1587,7 @@ subroutine propagate_packet(id, pkt)
   integer :: step_count
   integer :: igrain, itheta
   integer :: n_iteractions_in_cell, icell_old
-  integer, pointer :: p_icell
+  integer :: p_icell ! dust cell: icell with variable dust, icell1 otherwise (only physical_length changes icell)
   real :: tau, dvol
   ! Random numbers in double precision: sprng returns a double in [0,1), which a single-precision
   ! variable rounds to 1.0 for 3e-8 of the draws (>= 1 - 2**-25)
@@ -1609,11 +1609,7 @@ subroutine propagate_packet(id, pkt)
      flag_direct_star = .false.
   endif
 
-  if (lvariable_dust) then
-     p_icell => pkt%icell
-  else
-     p_icell => icell1
-  endif
+  p_icell = merge(icell, icell1, lvariable_dust)
 
   ! Loop over packet interactions:
   ! - advance the packet
@@ -1733,6 +1729,7 @@ subroutine propagate_packet(id, pkt)
      ! now that MRW is done, we perform the normal propagation
      icell_old = icell
      call physical_length(id,pkt,tau,dvol,flag_sortie)
+     if (lvariable_dust) p_icell = icell
      if (icell == icell_old) then
         n_iteractions_in_cell = n_iteractions_in_cell + 1
         !write(*,*) "icell=", icell, n_iteractions_in_cell
