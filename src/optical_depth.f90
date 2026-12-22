@@ -19,13 +19,13 @@ module optical_depth
 
   contains
 
-subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
+subroutine physical_length(id,pkt,extrin,ltot,flag_sortie)
   ! Integration by computing the position of the interface between cells
   ! Only updates the packet position if the photon does not exit the nebula (flag_sortie=1)
   ! The packet time pkt%ct is updated with the position: it stays the time at pkt%x
   ! (escaping packet: time at the last interaction, the arrival delay is pkt%ct - pkt%x . pkt%u)
-  ! lstore_field = .false. : geometric use only (tau-surface map, dark zone), the radiation field
-  ! is not stored along the path (default .true.)
+  ! The radiation field is stored along the path: for a geometric use (tau-surface map, dark zone),
+  ! pass a packet with Stokes = 0 (a switch here costs 2 % of the Monte Carlo with ifort, X135)
   ! C. Pinte
   ! 05/02/05
 
@@ -36,14 +36,13 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
   real, intent(in) :: extrin
   real, intent(out) :: ltot
   logical, intent(out) :: flag_sortie
-  logical, intent(in), optional :: lstore_field
 
   real(kind=dp) :: x0, y0, z0, x1, y1, z1, x_old, y_old, z_old, extr
   real(kind=dp) :: l, tau, opacity, l_contrib, l_void_before, lsum
   integer :: icell_in, icell_old, next_cell, previous_cell, icell_star, i_star
   integer, target :: icell0
 
-  logical :: lcell_not_empty, lstop, lintersect_stars, lstore
+  logical :: lcell_not_empty, lstop, lintersect_stars
 
   integer, pointer :: p_icell
 
@@ -53,9 +52,6 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
 
   lstop = .false.
   flag_sortie = .false.
-
-  lstore = .true.
-  if (present(lstore_field)) lstore = lstore_field
 
   x0=xio;y0=yio;z0=zio
   x1=xio;y1=yio;z1=zio
@@ -70,7 +66,7 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
   lsum = 0.0_dp
 
   ! Calculates the scattering angles for the given propagation direction
-  if (lstore.and.(.not.letape_th).and.lscatt_ray_tracing1) call angles_scatt_rt1(id,u,v,w)
+  if ((.not.letape_th).and.lscatt_ray_tracing1) call angles_scatt_rt1(id,u,v,w)
 
   ! Will the packet intersect a star
   call intersect_stars(x0,y0,z0, u,v,w, lintersect_stars, i_star, icell_star)
@@ -156,7 +152,7 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie,lstore_field)
      lsum = lsum + l ! packet time, double precision (ltot is single precision)
 
      ! Store the radiation fields
-     if (lcell_not_empty.and.lstore) call save_radiation_field(id,lambda,p_lambda, icell0, Stokes, l_contrib, &
+     if (lcell_not_empty) call save_radiation_field(id,lambda,p_lambda, icell0, Stokes, l_contrib, &
           x0,y0,z0, x1,y1,z1, u,v,w, flag_star, flag_direct_star)
 
      ! Finished integrating: exit the routine
@@ -1464,7 +1460,7 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
 
   logical :: flag_sortie
 
-  type(photon_packet) :: pkt
+  type(photon_packet) :: pkt ! Stokes = 0: physical_length stores the radiation field along the path
 
   integer, pointer :: p_icell
 
@@ -1553,9 +1549,9 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
               u0=cos(angle)
               v0=0.0
               w0=sin(angle)
-              pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, &
+              pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, Stokes=0.0_dp, &
                    lambda=lambda, p_lambda=p_lambda, icell=icell)
-              call physical_length(id,pkt,tau_max,dvol1,flag_sortie,lstore_field=.false.)
+              call physical_length(id,pkt,tau_max,dvol1,flag_sortie)
               if (.not.flag_sortie) then ! the photon does not exit
                  ! the cell and those below are in the dark zone
                  do jj=1,j
@@ -1586,9 +1582,9 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
                  u0=cos(angle)
                  v0=0.0
                  w0=sin(angle)
-                 pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, &
+                 pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, Stokes=0.0_dp, &
                       lambda=lambda, p_lambda=p_lambda, icell=icell)
-                 call physical_length(id,pkt,tau_max,dvol1,flag_sortie,lstore_field=.false.)
+                 call physical_length(id,pkt,tau_max,dvol1,flag_sortie)
                  if (.not.flag_sortie) then ! the photon does not exit
                     ! the cell and those below are in the dark zone
                     do jj=1,j
@@ -1616,9 +1612,9 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
                  u0=cos(angle)
                  v0=0.0
                  w0=sin(angle)
-                 pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, &
+                 pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, Stokes=0.0_dp, &
                       lambda=lambda, p_lambda=p_lambda, icell=icell)
-                 call physical_length(id,pkt,tau_max,dvol1,flag_sortie,lstore_field=.false.)
+                 call physical_length(id,pkt,tau_max,dvol1,flag_sortie)
                  if (.not.flag_sortie) then ! the photon does not exit
                     ! the cell and those below are in the dark zone
                     do jj=1,-1

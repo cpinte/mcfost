@@ -2578,15 +2578,17 @@ subroutine compute_tau_surface_map(lambda,tau,ibin,iaz)
         ! Bottom-left corner of the pixel
         pixelcenter(:,id) = Icorner(:) + (i-0.5_dp) * dx(:) + (j-0.5_dp) * dy(:)
 
+        ! Stokes = 0: physical_length stores the radiation field along the path, and a non-zero
+        ! energy would add a spurious source to the scattered-light images (X135)
         pkt = photon_packet(x = pixelcenter(1,id), y = pixelcenter(2,id), z = pixelcenter(3,id), &
              u = -u, v = -v, w = -w, & ! Ray tracing: propagating in the other direction
-             lambda = lambda, p_lambda = p_lambda)
+             Stokes = 0.0_dp, lambda = lambda, p_lambda = p_lambda)
 
         ! Go to the grid edge: reverse propagation
         call move_to_grid(id, pkt%x,pkt%y,pkt%z,pkt%u,pkt%v,pkt%w, pkt%icell,lintersect)
 
         if (lintersect) then ! If hitting the grid, potentially have flux
-           call physical_length(id,pkt,tau,ltot,flag_sortie,lstore_field=.false.)
+           call physical_length(id,pkt,tau,ltot,flag_sortie)
            if (flag_sortie) then ! We do not reach the surface tau=1
               tau_surface_map(i,j,ibin,iaz,:,id) = 0.0
            else
