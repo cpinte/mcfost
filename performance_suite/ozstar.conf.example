@@ -1,23 +1,40 @@
-# Settings of submit_ozstar.sh and fetch_ozstar.sh. Copy to ozstar.conf (not
-# under version control) and edit. The *_SETUP strings are run on OzSTAR, so
+# Settings of submit_ozstar.sh and fetch_ozstar.sh (read by ozstar_common.sh).
+# Copy to ozstar.conf (not under version control) and edit. The *_SETUP strings are run on OzSTAR, so
 # $HOME etc. refer to the remote account.
 
 # ssh host (alias from ~/.ssh/config)
 OZSTAR_HOST=ozstar
 
 # Directory on OzSTAR, relative to the remote home: git clone, one build per
-# commit (build/<sha>), cached test data, results and job logs
+# commit and compiler (build/<sha>-<compiler>), cached test data, results and job logs
 REMOTE_BASE=mcfost_benchmark
 
-# Commands run on the login node before compiling (modules, libraries of mcfost).
-# Can stay empty if your login profile already sets them (see README.md)
-BUILD_SETUP='module load gcc ; export SYSTEM=gfortran MCFOST_INSTALL=$HOME/mcfost_libs'
+# Compilers: one build per commit and compiler (build/<sha>-<compiler>) and one job
+# per compiler (option -c of submit_ozstar.sh overrides it). The name is also SYSTEM
+# for the Makefile (ifort, ifx or gfortran).
+COMPILERS="ifort"
+
+# Commands run on the login node before compiling (modules, libraries of mcfost):
+# BUILD_SETUP_<compiler> if set, otherwise BUILD_SETUP. SYSTEM is set to the compiler
+# name before, and the Makefile takes the libraries of that compiler from
+# MCFOST_INSTALL (lib/<SYSTEM>, include/<SYSTEM>): one MCFOST_INSTALL serves all
+# compilers installed in it (lib/install.sh <compiler>). Can stay empty if your login
+# profile already loads the compilers and sets MCFOST_INSTALL (see README.md).
+BUILD_SETUP=''
 BUILD_JOBS=8
 
-# Commands run in the job before mcfost, e.g. LD_LIBRARY_PATH to the compiler
-# run-time libraries if `ldd mcfost` shows them and modules are not available
-# on the compute nodes
+# Options of make (MAKE_OPTIONS_<compiler>, default MAKE_OPTIONS). Unset: static=yes,
+# without -static-libquadmath for gfortran older than 13, which does not know it
+#MAKE_OPTIONS_gfortran='static=yes'
+
+# Commands run in the job before mcfost (JOB_SETUP_<compiler>, default JOB_SETUP),
+# e.g. LD_LIBRARY_PATH to the compiler run-time libraries if `ldd mcfost` shows them
+# and modules are not available on the compute nodes
 JOB_SETUP=''
+
+# ssh connection sharing: the first command authenticates (two-factor), the next ones
+# within this time reuse the connection. "no" disables it.
+OZSTAR_PERSIST=30m
 
 # MCFOST utils on OzSTAR
 REMOTE_MCFOST_UTILS='$HOME/mcfost/utils'
