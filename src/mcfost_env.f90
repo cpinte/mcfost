@@ -19,7 +19,8 @@ module mcfost_env
   ! then the IPAG server (releases up to 4.1). The URL of a version is <source><version>/.
   ! MCFOST_UTILS_WEBPAGE replaces them by a single source (mirror, or local directory with file://)
   integer, parameter :: n_utils_sources_max = 2
-  character(len=128), dimension(n_utils_sources_max) :: utils_sources = [character(len=128) :: &
+  ! same length as the MCFOST_UTILS_WEBPAGE value read in init_mcfost (no truncation)
+  character(len=512), dimension(n_utils_sources_max) :: utils_sources = [character(len=512) :: &
        "https://github.com/cpinte/mcfost/releases/download/utils-", &
        "https://ipag.osug.fr/public/pintec/mcfost_utils/"]
   integer :: n_utils_sources = n_utils_sources_max
