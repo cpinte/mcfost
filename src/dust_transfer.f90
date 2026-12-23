@@ -1595,18 +1595,10 @@ subroutine propagate_packet(id, pkt)
 
   logical :: flag_sortie
 
-  ! Local copies of the packet: the loop works on plain variables (faster with ifort than
-  ! associate names on the packet components, X27); the packet is synchronised around the
-  ! calls that take it (MRW steps, physical_length) and on return. pkt%ct is only changed by
-  ! those calls and is not copied.
-  integer :: lambda, p_lambda, icell
-  real(kind=dp) :: x, y, z, u, v, w
-  real(kind=dp), dimension(4) :: Stokes
-  logical :: flag_star, flag_direct_star, flag_ISM, flag_scatt, lpacket_alive
-
-  lambda = pkt%lambda ; p_lambda = pkt%p_lambda ; icell = pkt%icell
-  x = pkt%x ; y = pkt%y ; z = pkt%z ; u = pkt%u ; v = pkt%v ; w = pkt%w ; Stokes = pkt%Stokes
-  flag_star = pkt%flag_star ; flag_ISM = pkt%flag_ISM ; lpacket_alive = pkt%alive
+  associate(lambda => pkt%lambda, p_lambda => pkt%p_lambda, icell => pkt%icell, &
+       x => pkt%x, y => pkt%y, z => pkt%z, u => pkt%u, v => pkt%v, w => pkt%w, Stokes => pkt%Stokes, &
+       flag_star => pkt%flag_star, flag_direct_star => pkt%flag_direct_star, flag_ISM => pkt%flag_ISM, &
+       flag_scatt => pkt%flag_scatt, lpacket_alive => pkt%alive)
 
   flag_scatt = .false.
   flag_sortie = .false.
@@ -1646,9 +1638,7 @@ subroutine propagate_packet(id, pkt)
               if (chi_tr_MRW(lambda, p_icell) * kappa_factor(icell) * d_step >= gamma_cut_MRW) then
                  call compute_MRW_band_opacities(id, icell, d_step, chi_trans_cell, kappa_abs_ref, sigma_leak)
                  if (d_step * chi_trans_cell > gamma_MRW) then
-                    pkt%x = x ; pkt%y = y ; pkt%z = z ; pkt%u = u ; pkt%v = v ; pkt%w = w
                     call make_MRW_step_cutoff(id, pkt, d_step, chi_trans_cell, sigma_leak, ct, lleak)
-                    x = pkt%x ; y = pkt%y ; z = pkt%z ; u = pkt%u ; v = pkt%v ; w = pkt%w
                     n_MRW_walks(id) = n_MRW_walks(id) + 1
                     if (lleak) n_MRW_leaks(id) = n_MRW_leaks(id) + 1
 
@@ -1683,13 +1673,9 @@ subroutine propagate_packet(id, pkt)
 
                     d_step = (1.0_dp - mrw_wall_safety) * d
                     if ((mrw_chain_mode == 2) .and. (step_count > 1)) then
-                       pkt%x = x ; pkt%y = y ; pkt%z = z ; pkt%u = u ; pkt%v = v ; pkt%w = w
                        call make_MRW_step(id, pkt, d_step, chi_trans_cell, ct, 0.0_dp)
-                       x = pkt%x ; y = pkt%y ; z = pkt%z ; u = pkt%u ; v = pkt%v ; w = pkt%w
                     else
-                       pkt%x = x ; pkt%y = y ; pkt%z = z ; pkt%u = u ; pkt%v = v ; pkt%w = w
                        call make_MRW_step(id, pkt, d_step, chi_trans_cell, ct, z_extrap_MRW)
-                       x = pkt%x ; y = pkt%y ; z = pkt%z ; u = pkt%u ; v = pkt%v ; w = pkt%w
                     endif
 
                     ! Continuous path-length absorption deposition (matching save_radiation_field)
@@ -1742,13 +1728,7 @@ subroutine propagate_packet(id, pkt)
 
      ! now that MRW is done, we perform the normal propagation
      icell_old = icell
-     pkt%lambda = lambda ; pkt%p_lambda = p_lambda ; pkt%icell = icell
-     pkt%x = x ; pkt%y = y ; pkt%z = z ; pkt%u = u ; pkt%v = v ; pkt%w = w ; pkt%Stokes = Stokes
-     pkt%flag_star = flag_star ; pkt%flag_direct_star = flag_direct_star ; pkt%flag_ISM = flag_ISM
-     pkt%flag_scatt = flag_scatt ; pkt%alive = lpacket_alive
      call physical_length(id,pkt,tau,dvol,flag_sortie)
-     x = pkt%x ; y = pkt%y ; z = pkt%z ; u = pkt%u ; v = pkt%v ; w = pkt%w
-     icell = pkt%icell ; lpacket_alive = pkt%alive
      if (lvariable_dust) p_icell = icell
      if (icell == icell_old) then
         n_iteractions_in_cell = n_iteractions_in_cell + 1
@@ -1757,7 +1737,7 @@ subroutine propagate_packet(id, pkt)
         n_iteractions_in_cell = 0
      endif
 
-     if (flag_sortie) return ! Photon life finished (packet up to date)
+     if (flag_sortie) return ! Photon life finished
 
 !     if ((icell>n_cells).and.(.not.flag_sortie)) then
 !        write(*,*) "*********************"
@@ -1773,10 +1753,6 @@ subroutine propagate_packet(id, pkt)
         ! dark zone test
         if (l_dark_zone(icell)) then ! skip the photon
            lpacket_alive = .false.
-           pkt%lambda = lambda ; pkt%p_lambda = p_lambda ; pkt%icell = icell
-           pkt%x = x ; pkt%y = y ; pkt%z = z ; pkt%u = u ; pkt%v = v ; pkt%w = w ; pkt%Stokes = Stokes
-           pkt%flag_star = flag_star ; pkt%flag_direct_star = flag_direct_star ; pkt%flag_ISM = flag_ISM
-           pkt%flag_scatt = flag_scatt ; pkt%alive = lpacket_alive
            return
         endif
 
@@ -1784,10 +1760,6 @@ subroutine propagate_packet(id, pkt)
         Stokes(:)=Stokes(:)*tab_albedo_pos(p_icell,lambda)
         if (Stokes(1) < tiny_real_x1e6)then ! skip the photon
            lpacket_alive = .false.
-           pkt%lambda = lambda ; pkt%p_lambda = p_lambda ; pkt%icell = icell
-           pkt%x = x ; pkt%y = y ; pkt%z = z ; pkt%u = u ; pkt%v = v ; pkt%w = w ; pkt%Stokes = Stokes
-           pkt%flag_star = flag_star ; pkt%flag_direct_star = flag_direct_star ; pkt%flag_ISM = flag_ISM
-           pkt%flag_scatt = flag_scatt ; pkt%alive = lpacket_alive
            return
         endif
 
@@ -1877,10 +1849,6 @@ subroutine propagate_packet(id, pkt)
 
            if (Stokes(1) < tiny_real)  then ! skip the photon
               lpacket_alive = .false.
-              pkt%lambda = lambda ; pkt%p_lambda = p_lambda ; pkt%icell = icell
-              pkt%x = x ; pkt%y = y ; pkt%z = z ; pkt%u = u ; pkt%v = v ; pkt%w = w ; pkt%Stokes = Stokes
-              pkt%flag_star = flag_star ; pkt%flag_direct_star = flag_direct_star ; pkt%flag_ISM = flag_ISM
-              pkt%flag_scatt = flag_scatt ; pkt%alive = lpacket_alive
               return
            endif
         endif ! lnRE
@@ -1925,11 +1893,8 @@ subroutine propagate_packet(id, pkt)
 
   enddo infinie
 
+  end associate
 
-  pkt%lambda = lambda ; pkt%p_lambda = p_lambda ; pkt%icell = icell
-  pkt%x = x ; pkt%y = y ; pkt%z = z ; pkt%u = u ; pkt%v = v ; pkt%w = w ; pkt%Stokes = Stokes
-  pkt%flag_star = flag_star ; pkt%flag_direct_star = flag_direct_star ; pkt%flag_ISM = flag_ISM
-  pkt%flag_scatt = flag_scatt ; pkt%alive = lpacket_alive
   write(*,*) "BUG propagate_packet"
   return
 
