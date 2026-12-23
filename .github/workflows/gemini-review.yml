@@ -82,16 +82,39 @@ jobs:
           if [ -n "$files" ] && [ "$AI_ADD_FILES" = "true" ]; then
             args="$args --context-files $files"
           fi
-          echo "# Code Review by Gemini" > "$RUNNER_TEMP/review.txt"
-          echo "(changes since the merge base with ${{ github.event.pull_request.base.ref }}, ${base:0:8})" >> "$RUNNER_TEMP/review.txt"
-          if ! python .gemini-reviewer/gemini-review.py --diff-file "$RUNNER_TEMP/code_review.diff" $args \
-                 >> "$RUNNER_TEMP/review.txt" 2> "$RUNNER_TEMP/error.txt"; then
-            { echo; echo "ERROR:"; cat "$RUNNER_TEMP/error.txt"; } >> "$RUNNER_TEMP/review.txt"
-            exit 1
-          fi
+          # Each model of MODELS in order. Overloaded or rate-limited (503 UNAVAILABLE, 429
+          # RESOURCE_EXHAUSTED): kept for the next round, after waiting 1, 2 then 4 minutes;
+          # any other error (e.g. unknown model): dropped
+          models=${MODELS//,/ }
+          for wait in 0 60 120 240; do
+            [ -n "${models// /}" ] || break
+            sleep $wait
+            retry=
+            for model in $models; do
+              echo "model $model (after waiting ${wait} s)"
+              if MODEL=$model python .gemini-reviewer/gemini-review.py --diff-file "$RUNNER_TEMP/code_review.diff" $args \
+                   > "$RUNNER_TEMP/output.txt" 2> "$RUNNER_TEMP/error.txt"; then
+                { echo "# Code Review by Gemini ($model)"
+                  echo "(changes since the merge base with ${{ github.event.pull_request.base.ref }}, ${base:0:8})"
+                  cat "$RUNNER_TEMP/output.txt"; } > "$RUNNER_TEMP/review.txt"
+                exit 0
+              fi
+              cat "$RUNNER_TEMP/output.txt" "$RUNNER_TEMP/error.txt"
+              if grep -q -E "503|UNAVAILABLE|429|RESOURCE_EXHAUSTED" "$RUNNER_TEMP/output.txt" "$RUNNER_TEMP/error.txt"; then
+                retry="$retry $model"
+              fi
+            done
+            models=$retry
+          done
+          { echo "# Code Review by Gemini"
+            echo "(changes since the merge base with ${{ github.event.pull_request.base.ref }}, ${base:0:8})"
+            echo; echo "No review: last error (models tried: $MODELS):"
+            cat "$RUNNER_TEMP/output.txt" "$RUNNER_TEMP/error.txt"; } > "$RUNNER_TEMP/review.txt"
+          exit 1
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          MODEL: "gemini-3.6-flash"
+          # tried in order (separated by commas or spaces)
+          MODELS: "gemini-helium,gemini-4-hydrogen,gemini-3.8-flash"
           MAX_OUTPUT: ""
           THINKING: ""
           TEMPERATURE: "0.0"
