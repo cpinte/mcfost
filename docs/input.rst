@@ -15,12 +15,15 @@ will be copied into the output directory as well.
 The data directory also has a version number: each MCFOST version requires
 a given version of the data directory, and will ask the user to update it
 with ``mcfost -update_utils`` if needed. Each version of the data directory
-is kept on the server, so an older MCFOST binary still downloads the version
-it requires. ``mcfost -update_utils`` also installs a new release of the
-same version if the files on the server have changed. Downloads are checked
-against the sha1 checksum published with the data directory. The environment
-variable ``MCFOST_UTILS_WEBPAGE`` can be used to download the data directory
-from another location (a mirror, or a local directory with ``file://``).
+is published as a GitHub release (tag ``utils-<version>``), and the
+versions up to 4.1 are also kept on the IPAG server, which MCFOST uses if
+GitHub does not answer. An older MCFOST binary therefore still downloads the
+version it requires. ``mcfost -update_utils`` also installs a new release of
+the same version if the files have changed. Downloads are checked against
+the sha1 checksum published with the data directory. The environment
+variable ``MCFOST_UTILS_WEBPAGE`` replaces these sources by another location
+(a mirror, or a local directory with ``file://``); the files of a version
+are then expected in ``$MCFOST_UTILS_WEBPAGE/<version>/``.
 
 Dust Optical Constants
 ----------------------

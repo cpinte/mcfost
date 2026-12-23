@@ -372,30 +372,45 @@ mcfost2prodimo : mcfost2prodimo.f90 libmcfost.a
 release_doc:
 	pushd . ; cd ../docs ; make html ; cd _build ; tar czf html.tgz html ; scp -O html.tgz $(IPAG_SERVER):/user/publicdir/pintec/mcfost/docs ; ssh $(IPAG_SERVER) "cd /user/publicdir/pintec/mcfost/docs ; tar xzf html.tgz ; rm -f html.tgz" ; popd
 
-# The utils are released in one directory per version on the server
-# (mcfost_utils/<version>/, version from ../utils/Version), each binary downloads
-# the version it requires (required_utils_version in mcfost_env.f90). The files at
-# the top of mcfost_utils/ are version 4.0 (used by older binaries, 4.0/ links to
-# them) and are never updated.
-# scp -O: legacy SCP protocol, the server does not provide SFTP (default of OpenSSH >= 9)
+# The utils are released as one GitHub release per version, tag utils-<version>
+# (version from ../utils/Version), assets mcfost_utils.tgz, mcfost_utils.sha1 and
+# Version. Each binary downloads the version it requires (required_utils_version in
+# mcfost_env.f90), from GitHub first, then from the IPAG server (utils_sources), which
+# keeps the releases up to 4.1 (mcfost_utils/<version>/; the files at the top of
+# mcfost_utils/ are version 4.0, for older binaries). The release is a prerelease not
+# marked as latest: releases/latest/download serves the mcfost binaries. Running the
+# target again replaces the assets (--clobber): installed utils whose sha1 differs are
+# then updated by mcfost -update_utils. Needs the GitHub CLI (gh auth login).
 # Local files are not distributed: update date (.last_update), installed release
 # (.sha1) and macOS metadata (COPYFILE_DISABLE: no AppleDouble ._* files,
 # --no-xattrs --no-mac-metadata: no extended attributes, unknown to GNU tar).
 # Files and directories made readable by all: tar extracting as root (setuid tar on
 # the ifort CI runner) keeps the archived owner and modes.
-UTILS_DIR = /user/publicdir/pintec/mcfost_utils
 UTILS_VERSION = $(shell cat ../utils/Version)
+UTILS_REPO = cpinte/mcfost
+UTILS_TAG = utils-$(UTILS_VERSION)
 
 release_utils :
 	@grep -q "required_utils_version = $(UTILS_VERSION)$$" mcfost_env.f90 || \
 	  { echo "../utils/Version ($(UTILS_VERSION)) differs from required_utils_version in mcfost_env.f90" ; exit 1 ; }
+	@command -v gh > /dev/null || { echo "GitHub CLI (gh) not found" ; exit 1 ; }
 	chmod -R u+rwX,go+rX ../utils
-	COPYFILE_DISABLE=1 tar czvf mcfost_utils.tgz --no-xattrs --no-mac-metadata --exclude=.last_update --exclude=.sha1 --exclude='*.download' \
+	rm -rf utils_release ; mkdir utils_release
+	COPYFILE_DISABLE=1 tar czvf utils_release/mcfost_utils.tgz --no-xattrs --no-mac-metadata --exclude=.last_update --exclude=.sha1 --exclude='*.download' \
 	  --exclude=.DS_Store --exclude='._*' -C../utils .
-	openssl sha1 mcfost_utils.tgz | awk '{print $$2}' > mcfost_utils.sha1
-	ssh $(IPAG_SERVER) "mkdir -p $(UTILS_DIR)/$(UTILS_VERSION)"
-	scp -O mcfost_utils.tgz mcfost_utils.sha1 ../utils/Version $(IPAG_SERVER):$(UTILS_DIR)/$(UTILS_VERSION)/
-	rm -f mcfost_utils.tgz mcfost_utils.sha1
+	openssl sha1 utils_release/mcfost_utils.tgz | awk '{print $$2}' > utils_release/mcfost_utils.sha1
+	cp ../utils/Version utils_release/
+	@# the sha1 last: a download between the uploads fails the sha1 check rather than installing a mixed release
+	cd utils_release && \
+	if gh release view $(UTILS_TAG) --repo $(UTILS_REPO) > /dev/null 2>&1 ; then \
+	  gh release upload $(UTILS_TAG) mcfost_utils.tgz Version --repo $(UTILS_REPO) --clobber ; \
+	else \
+	  gh release create $(UTILS_TAG) mcfost_utils.tgz Version --repo $(UTILS_REPO) --title "MCFOST utils $(UTILS_VERSION)" \
+	    --notes "Data files of mcfost (MCFOST_UTILS), version $(UTILS_VERSION). Installed and updated by mcfost -setup and mcfost -update_utils. The Source code archives are added by GitHub and are not the data files." \
+	    --prerelease --latest=false ; \
+	fi && \
+	gh release upload $(UTILS_TAG) mcfost_utils.sha1 --repo $(UTILS_REPO) --clobber
+	rm -rf utils_release
 
 #------------------------------------------------------------------------------#
 # Cleaning

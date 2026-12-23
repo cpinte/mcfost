@@ -1206,8 +1206,8 @@ end subroutine mcfost_v
 !***********************************************************
 
 subroutine update_utils(lforce_update)
-  ! The utils are stored on the server in one directory per version
-  ! (utils_webpage/<version>/), this binary uses the version it requires.
+  ! The utils are released per version (utils_sources in mcfost_env: GitHub release
+  ! utils-<version>, then the IPAG server), this binary uses the version it requires.
   ! The installed utils are updated if their version is not the required one, or if
   ! the release on the server has changed (sha1 of the tarball, saved by get_utils).
 
@@ -1229,7 +1229,8 @@ subroutine update_utils(lforce_update)
   else
      write(*,*) "Checking last release of MCFOST UTILS "//trim(utils_version_string())//" ..."
      call get_utils_sha1(sha1_server, lok)
-     if (.not.lok) call error("Cannot get the MCFOST UTILS release from "//trim(utils_url()))
+     if (.not.lok) call error("Cannot get the MCFOST UTILS release "//trim(utils_version_string()), &
+          msg2="tried: "//trim(utils_sources_list()))
      sha1_installed = read_sha1(trim(mcfost_utils)//"/"//trim(utils_sha1_file))
      lupdate = (sha1_installed /= sha1_server)
      if (.not.lupdate) write(*,*) "MCFOST UTILS is up-to-date"
@@ -1256,11 +1257,12 @@ subroutine get_utils()
   tarball = trim(mcfost_utils)//"/mcfost_utils.tgz.download"
 
   write(*,*) "Downloading MCFOST UTILS "//trim(utils_version_string())//" (this may take a while) ..."
-  write(*,*) "from "//trim(utils_url())//"mcfost_utils.tgz"
 
+  ! sha1 of the release, from the first source that answers: the tarball is then taken from it
   call get_utils_sha1(sha1_server, lok)
-  if (.not.lok) call error("Cannot get MCFOST UTILS "//trim(utils_version_string())//" from "//trim(utils_url()), &
-       msg2="this version may not be released yet")
+  if (.not.lok) call error("Cannot get MCFOST UTILS "//trim(utils_version_string()), &
+       msg2="tried: "//trim(utils_sources_list()), msg3="this version may not be released yet")
+  write(*,*) "from "//trim(utils_url())//"mcfost_utils.tgz"
 
   cmd = "mkdir -p "//shell_quote(mcfost_utils)//" ; curl -f -s -S -L --retry 3 --retry-delay 5 "// &
        trim(utils_url())//"mcfost_utils.tgz -o "//shell_quote(tarball)
@@ -1313,32 +1315,57 @@ end function utils_version_string
 !***********************************************************
 
 function utils_url()
+  ! Directory of the required version on the source in use
 
   character(len=256) :: utils_url
 
-  utils_url = trim(utils_webpage)//trim(utils_version_string())//"/"
+  utils_url = trim(utils_sources(i_utils_source))//trim(utils_version_string())//"/"
 
 end function utils_url
 
 !***********************************************************
 
+function utils_sources_list()
+  ! URLs of the required version on all the sources, for messages
+
+  character(len=1024) :: utils_sources_list
+  integer :: i
+
+  utils_sources_list = ""
+  do i=1, n_utils_sources
+     if (i > 1) utils_sources_list = trim(utils_sources_list)//", "
+     utils_sources_list = trim(utils_sources_list)//trim(utils_sources(i))//trim(utils_version_string())//"/"
+  enddo
+
+end function utils_sources_list
+
+!***********************************************************
+
 subroutine get_utils_sha1(sha1, lok)
-  ! sha1 of the utils tarball of the required version on the server
+  ! sha1 of the utils tarball of the required version, from the first source that
+  ! answers (utils_sources); that source is then used for the download (i_utils_source)
 
   character(len=64), intent(out) :: sha1
   logical, intent(out) :: lok
 
   character(len=512) :: filename
-  integer :: syst_status
+  integer :: syst_status, i
 
   filename = trim(mcfost_utils)//"/mcfost_utils.sha1.download"
-  call system_call("mkdir -p "//shell_quote(mcfost_utils)//" ; curl -f -s -S -L --retry 3 --retry-delay 5 "// &
-       trim(utils_url())//"mcfost_utils.sha1 -o "// &
-       shell_quote(filename), syst_status)
-  sha1 = ""
-  if (syst_status == 0) sha1 = read_sha1(filename)
-  call system_call("rm -f "//shell_quote(filename), syst_status)
-  lok = (len_trim(sha1) == 40)
+  lok = .false.
+  do i=1, n_utils_sources
+     i_utils_source = i
+     ! --connect-timeout: a server that does not answer is skipped quickly
+     call system_call("mkdir -p "//shell_quote(mcfost_utils)//" ; curl -f -s -S -L --connect-timeout 10 "// &
+          "--retry 2 --retry-delay 5 "//trim(utils_url())//"mcfost_utils.sha1 -o "// &
+          shell_quote(filename), syst_status)
+     sha1 = ""
+     if (syst_status == 0) sha1 = read_sha1(filename)
+     call system_call("rm -f "//shell_quote(filename), syst_status)
+     lok = (len_trim(sha1) == 40)
+     if (lok) exit
+     if (i < n_utils_sources) write(*,*) "MCFOST UTILS not available from "//trim(utils_url())//", trying the next source"
+  enddo
 
 end subroutine get_utils_sha1
 
