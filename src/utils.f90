@@ -784,7 +784,16 @@ subroutine mcfost_setup()
   character(len=512) :: s
   integer ::  mcfost_git
 
-  call get_utils()
+  ! Utils: downloaded if missing or not the required version. If the required version is
+  ! installed (e.g. restored from a CI cache), only a new release is downloaded, and the
+  ! installed utils are kept with a warning if no source answers. The data directory is
+  ! checked too: make writes utils/Version alone (Makefile, mcfost_env.o)
+  if ((abs(installed_utils_version() - required_utils_version) < 1e-3) .and. &
+       is_dir(trim(mcfost_utils)//"/Dust")) then
+     call update_utils(.false., ltolerant=.true.)
+  else
+     call get_utils()
+  endif
   ! Write date of the last time an update was searched for
   call write_last_update(0_8)
 
@@ -1205,18 +1214,21 @@ end subroutine mcfost_v
 
 !***********************************************************
 
-subroutine update_utils(lforce_update)
-  ! The utils are stored on the server in one directory per version
-  ! (utils_webpage/<version>/), this binary uses the version it requires.
+subroutine update_utils(lforce_update, ltolerant)
+  ! The utils are released per version (utils_sources in mcfost_env: GitHub release
+  ! utils-<version>, then the IPAG server), this binary uses the version it requires.
   ! The installed utils are updated if their version is not the required one, or if
   ! the release on the server has changed (sha1 of the tarball, saved by get_utils).
+  ! ltolerant: if no source answers and the required version is installed, keep it (warning)
 
   logical, intent(in) :: lforce_update
+  logical, intent(in), optional :: ltolerant
 
   real :: utils_current_version
   character(len=64) :: sha1_server, sha1_installed
   logical :: lupdate, lok
 
+  sha1_server = ""
   utils_current_version =  get_mcfost_utils_version()
   write(*,*) "Installed MCFOST UTILS version ", utils_current_version
   write(*,*) "Required MCFOST UTILS version  ", required_utils_version
@@ -1229,13 +1241,30 @@ subroutine update_utils(lforce_update)
   else
      write(*,*) "Checking last release of MCFOST UTILS "//trim(utils_version_string())//" ..."
      call get_utils_sha1(sha1_server, lok)
-     if (.not.lok) call error("Cannot get the MCFOST UTILS release from "//trim(utils_url()))
+     if (.not.lok) then
+        if (present(ltolerant)) then
+           if (ltolerant) then
+              call warning("Cannot check the MCFOST UTILS release "//trim(utils_version_string())// &
+                   ": keeping the installed utils", msg2="tried: "//trim(utils_sources_list()))
+              return
+           endif
+        endif
+        call error("Cannot get the MCFOST UTILS release "//trim(utils_version_string()), &
+             msg2="tried: "//trim(utils_sources_list()))
+     endif
      sha1_installed = read_sha1(trim(mcfost_utils)//"/"//trim(utils_sha1_file))
      lupdate = (sha1_installed /= sha1_server)
      if (.not.lupdate) write(*,*) "MCFOST UTILS is up-to-date"
   endif
 
-  if (lupdate) call get_utils()
+  if (lupdate) then
+     ! sha1 already known (release check): no second request, same source
+     if (len_trim(sha1_server) == 40) then
+        call get_utils(sha1_server)
+     else
+        call get_utils()
+     endif
+  endif
 
   return
 
@@ -1243,27 +1272,36 @@ end subroutine update_utils
 
 !***********************************************************
 
-subroutine get_utils()
+subroutine get_utils(sha1_release)
   ! Downloads the utils of the required version, checks the sha1 of the tarball
   ! before extracting it and saves the sha1 to detect later releases
+  ! sha1_release: sha1 already read by get_utils_sha1 (i_utils_source set), not read again
 
-  character(len=1024) :: cmd
+  character(len=*), intent(in), optional :: sha1_release
+
+  character(len=2048) :: cmd
   character(len=512) :: tarball
   character(len=64) :: sha1_server, sha1_local
-  integer :: syst_status
+  integer :: syst_status, unit
   logical :: lok
 
   tarball = trim(mcfost_utils)//"/mcfost_utils.tgz.download"
 
   write(*,*) "Downloading MCFOST UTILS "//trim(utils_version_string())//" (this may take a while) ..."
+
+  ! sha1 of the release, from the first source that answers: the tarball is then taken from it
+  if (present(sha1_release)) then
+     sha1_server = sha1_release
+     lok = .true.
+  else
+     call get_utils_sha1(sha1_server, lok)
+  endif
+  if (.not.lok) call error("Cannot get MCFOST UTILS "//trim(utils_version_string()), &
+       msg2="tried: "//trim(utils_sources_list()), msg3="this version may not be released yet")
   write(*,*) "from "//trim(utils_url())//"mcfost_utils.tgz"
 
-  call get_utils_sha1(sha1_server, lok)
-  if (.not.lok) call error("Cannot get MCFOST UTILS "//trim(utils_version_string())//" from "//trim(utils_url()), &
-       msg2="this version may not be released yet")
-
   cmd = "mkdir -p "//shell_quote(mcfost_utils)//" ; curl -f -s -S -L --retry 3 --retry-delay 5 "// &
-       trim(utils_url())//"mcfost_utils.tgz -o "//shell_quote(tarball)
+       shell_quote(trim(utils_url())//"mcfost_utils.tgz")//" -o "//shell_quote(tarball)
   call system_call(cmd, syst_status)
   if (syst_status /= 0) then
      call system_call("rm -f "//shell_quote(tarball), syst_status)
@@ -1289,9 +1327,9 @@ subroutine get_utils()
   if (syst_status /= 0) call error("Error while extracting MCFOST UTILS")
 
   ! sha1 of the installed release
-  open(unit=1, file=trim(mcfost_utils)//"/"//trim(utils_sha1_file), status="replace")
-  write(1,'(a)') trim(sha1_server)
-  close(unit=1)
+  open(newunit=unit, file=trim(mcfost_utils)//"/"//trim(utils_sha1_file), status="replace")
+  write(unit,'(a)') trim(sha1_server)
+  close(unit)
 
   write(*,*) "Done"
 
@@ -1313,32 +1351,57 @@ end function utils_version_string
 !***********************************************************
 
 function utils_url()
+  ! Directory of the required version on the source in use
 
-  character(len=256) :: utils_url
+  character(len=528) :: utils_url ! source (512) and version
 
-  utils_url = trim(utils_webpage)//trim(utils_version_string())//"/"
+  utils_url = trim(utils_sources(i_utils_source))//trim(utils_version_string())//"/"
 
 end function utils_url
 
 !***********************************************************
 
+function utils_sources_list()
+  ! URLs of the required version on all the sources, for messages
+
+  character(len=2048) :: utils_sources_list
+  integer :: i
+
+  utils_sources_list = ""
+  do i=1, n_utils_sources
+     if (i > 1) utils_sources_list = trim(utils_sources_list)//", "
+     utils_sources_list = trim(utils_sources_list)//trim(utils_sources(i))//trim(utils_version_string())//"/"
+  enddo
+
+end function utils_sources_list
+
+!***********************************************************
+
 subroutine get_utils_sha1(sha1, lok)
-  ! sha1 of the utils tarball of the required version on the server
+  ! sha1 of the utils tarball of the required version, from the first source that
+  ! answers (utils_sources); that source is then used for the download (i_utils_source)
 
   character(len=64), intent(out) :: sha1
   logical, intent(out) :: lok
 
   character(len=512) :: filename
-  integer :: syst_status
+  integer :: syst_status, i
 
   filename = trim(mcfost_utils)//"/mcfost_utils.sha1.download"
-  call system_call("mkdir -p "//shell_quote(mcfost_utils)//" ; curl -f -s -S -L --retry 3 --retry-delay 5 "// &
-       trim(utils_url())//"mcfost_utils.sha1 -o "// &
-       shell_quote(filename), syst_status)
-  sha1 = ""
-  if (syst_status == 0) sha1 = read_sha1(filename)
-  call system_call("rm -f "//shell_quote(filename), syst_status)
-  lok = (len_trim(sha1) == 40)
+  lok = .false.
+  do i=1, n_utils_sources
+     i_utils_source = i
+     ! --connect-timeout: a server that does not answer is skipped quickly
+     call system_call("mkdir -p "//shell_quote(mcfost_utils)//" ; curl -f -s -S -L --connect-timeout 10 "// &
+          "--retry 2 --retry-delay 5 "//shell_quote(trim(utils_url())//"mcfost_utils.sha1")//" -o "// &
+          shell_quote(filename), syst_status)
+     sha1 = ""
+     if (syst_status == 0) sha1 = read_sha1(filename)
+     call system_call("rm -f "//shell_quote(filename), syst_status)
+     lok = (len_trim(sha1) == 40)
+     if (lok) exit
+     if (i < n_utils_sources) write(*,*) "MCFOST UTILS not available from "//trim(utils_url())//", trying the next source"
+  enddo
 
 end subroutine get_utils_sha1
 
@@ -1352,13 +1415,13 @@ function read_sha1(filename)
   character(len=64) :: read_sha1
 
   character(len=256) :: line
-  integer :: ios, i
+  integer :: ios, i, unit
 
   read_sha1 = ""
-  open(unit=1, file=trim(filename), status="old", iostat=ios)
+  open(newunit=unit, file=trim(filename), status="old", iostat=ios)
   if (ios /= 0) return
-  read(1,'(a)',iostat=ios) line
-  close(unit=1)
+  read(unit,'(a)',iostat=ios) line
+  close(unit)
   if (ios /= 0) return
   line = adjustl(line)
   i = index(trim(line), " ", back=.true.)
@@ -1368,19 +1431,38 @@ end function read_sha1
 
 !***********************************************************
 
+real function installed_utils_version()
+  ! Version of the installed utils, 0 if there are none (no error, unlike get_mcfost_utils_version)
+
+  integer :: ios, unit
+  logical :: lexist
+
+  installed_utils_version = 0.0
+  inquire(file=trim(mcfost_utils)//"/Version", exist=lexist)
+  if (.not.lexist) return
+  open(newunit=unit, file=trim(mcfost_utils)//"/Version", status='old', iostat=ios)
+  if (ios /= 0) return
+  read(unit,*,iostat=ios) installed_utils_version
+  if (ios /= 0) installed_utils_version = 0.0
+  close(unit)
+
+end function installed_utils_version
+
+!***********************************************************
+
 real function get_mcfost_utils_version()
 
-  integer :: ios
+  integer :: ios, unit
 
   ! Check utils directory
   get_mcfost_utils_version = 0.0
-  open(unit=1, file=trim(mcfost_utils)//"/Version", status='old',iostat=ios)
+  open(newunit=unit, file=trim(mcfost_utils)//"/Version", status='old',iostat=ios)
   if (ios /= 0) then
      write(*,*) "I could not find the file: "//trim(mcfost_utils)//"/Version"
-     get_mcfost_utils_version = 0.0
+     call error("I could not find current MCFOST utils version")
   endif
-  read(1,*,iostat=ios) get_mcfost_utils_version
-  close(unit=1,iostat=ios)
+  read(unit,*,iostat=ios) get_mcfost_utils_version
+  close(unit)
   if (ios /= 0) then
      write(*,*) "I could not read the version number in file: "//trim(mcfost_utils)//"/Version"
      get_mcfost_utils_version = 0.0

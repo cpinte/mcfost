@@ -15,7 +15,16 @@ module mcfost_env
 
   !character(len=128) :: web_server    = "https://ipag.osug.fr/public/pintec/"
   character(len=128) :: webpage       = "https://github.com/cpinte/mcfost/releases/latest/download/"
-  character(len=128) :: utils_webpage = "https://ipag.osug.fr/public/pintec/mcfost_utils/"
+  ! Sources of the utils, tried in order: GitHub release "utils-<version>" (make release_utils),
+  ! then the IPAG server (releases up to 4.1). The URL of a version is <source><version>/.
+  ! MCFOST_UTILS_WEBPAGE replaces them by a single source (mirror, or local directory with file://)
+  integer, parameter :: n_utils_sources_max = 2
+  ! same length as the MCFOST_UTILS_WEBPAGE value read in init_mcfost (no truncation)
+  character(len=512), dimension(n_utils_sources_max) :: utils_sources = [character(len=512) :: &
+       "https://github.com/cpinte/mcfost/releases/download/utils-", &
+       "https://ipag.osug.fr/public/pintec/mcfost_utils/"]
+  integer :: n_utils_sources = n_utils_sources_max
+  integer :: i_utils_source = 1 ! source in use (set by get_utils_sha1)
   ! sha1 of the installed utils release, written by get_utils in the utils directory
   character(len=*), parameter :: utils_sha1_file = ".sha1"
   character(len=128) :: doc_webpage   = "https://mcfost.readthedocs.io/"

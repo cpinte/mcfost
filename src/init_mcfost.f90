@@ -341,11 +341,14 @@ subroutine initialisation_mcfost()
   ! Setting up web-server
   !call get_environment_variable('MCFOST_WEB_SERVER',s) ; if  (s/="") web_server = s
   !webpage = trim(web_server)//trim(webpage)
-  !utils_webpage = trim(web_server)//trim(utils_webpage)
-  ! Alternative location of the utils (mirror, or local directory with file://)
+  ! Alternative location of the utils (mirror, or local directory with file://): replaces the
+  ! default sources, the URL of a version is $MCFOST_UTILS_WEBPAGE/<version>/
   call get_environment_variable('MCFOST_UTILS_WEBPAGE',s)
-  if (s/="") utils_webpage = trim(s)
-  if (utils_webpage(len_trim(utils_webpage):len_trim(utils_webpage)) /= "/") utils_webpage = trim(utils_webpage)//"/"
+  if (s/="") then
+     if (s(len_trim(s):len_trim(s)) /= "/") s = trim(s)//"/"
+     utils_sources(1) = trim(s)
+     n_utils_sources = 1
+  endif
 
   ! Looking for the mcfost utils directory
   call get_mcfost_utils_dir()

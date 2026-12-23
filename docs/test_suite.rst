@@ -9,10 +9,17 @@ the goal is to ensure that mcfost calculations remain consistent with results fr
 
 The test suite is performed in 2 steps.
 
-1. Downloading the the reference solution::
+1. Downloading the reference solution::
 
      $ cd ~/mcfost/test_suite
      $ ./get_test_data.sh
+
+   The reference data are published on the ``test-data`` release of the
+   mcfost GitHub repository, one file per version (versions published before
+   December 2026 are also on Google Drive, used if GitHub fails). A valid copy
+   of the tarball already in ``test_suite`` is used without downloading it.
+   New versions are generated and published with
+   ``test_suite/publish_test_data.py`` (needs the GitHub CLI, ``gh``).
 
 2. Calculations of the same models with the current version and validation of results::
 
