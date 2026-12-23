@@ -48,9 +48,7 @@ runs:
         key: mcfost-utils-${{ runner.os }}-${{ steps.utils.outputs.version }}-${{ steps.installed.outputs.sha1 }}
 
     - name: download reference data for test suite
-      shell: bash
-      working-directory: test_suite
-      run: ./get_test_data.sh
+      uses: ./.github/actions/test-data
 
     # Only do this if not in manylinux docker container
     - uses: actions/setup-python@v5

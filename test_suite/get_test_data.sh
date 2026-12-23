@@ -1,12 +1,42 @@
 #!/bin/bash
+# Downloads and extracts the reference data of the test suite (test_data/).
+# Source: the GitHub release "test-data" of mcfost (one file per version, published by
+# publish_test_data.py), then Google Drive (TEST_DATA_ID, versions published before
+# December 2026) if GitHub fails. An existing valid copy of the tarball (CI cache,
+# earlier download) is used without downloading.
+set -e
+
 TEST_DATA_FILE="test_data_04d7edb4222237385df3247d84aa9819ecd844bc_31_10_2026.tgz"
 TEST_DATA_ID="1FG3xlhjcmDPUwny1SeRJ77_AQmQ1BQkV"
-TEST_DATA_URL="https://drive.usercontent.google.com/download?export=download&id=${TEST_DATA_ID}&confirm=t"
+TEST_DATA_REPO="cpinte/mcfost"
 
-if command -v curl &> /dev/null; then
-    curl -L -o "${TEST_DATA_FILE}" "${TEST_DATA_URL}"
-elif command -v wget &> /dev/null; then
-    wget -nv -O "${TEST_DATA_FILE}" "${TEST_DATA_URL}"
+github_url="https://github.com/${TEST_DATA_REPO}/releases/download/test-data/${TEST_DATA_FILE}"
+drive_url="https://drive.usercontent.google.com/download?export=download&id=${TEST_DATA_ID}&confirm=t"
+
+download() { # <url>
+    if command -v curl &> /dev/null; then
+        curl -f -L --retry 3 --retry-delay 5 --connect-timeout 20 -o "${TEST_DATA_FILE}" "$1"
+    elif command -v wget &> /dev/null; then
+        wget -nv --tries=3 -O "${TEST_DATA_FILE}" "$1"
+    else
+        echo "ERROR: curl or wget is needed" ; return 1
+    fi
+}
+
+# a valid gzip archive (a failed download can leave an HTML page)
+valid() { [ -s "${TEST_DATA_FILE}" ] && gzip -t "${TEST_DATA_FILE}" 2> /dev/null ; }
+
+if valid; then
+    echo "Using the existing ${TEST_DATA_FILE}"
+else
+    echo "Downloading ${TEST_DATA_FILE} from GitHub"
+    if ! { download "${github_url}" && valid ; }; then
+        rm -f "${TEST_DATA_FILE}"
+        [ -n "${TEST_DATA_ID}" ] || { echo "ERROR: download of ${TEST_DATA_FILE} failed" ; exit 1 ; }
+        echo "GitHub failed, downloading ${TEST_DATA_FILE} from Google Drive"
+        download "${drive_url}" && valid || \
+            { rm -f "${TEST_DATA_FILE}" ; echo "ERROR: download of ${TEST_DATA_FILE} failed" ; exit 1 ; }
+    fi
 fi
 
 rm -rf test_data
