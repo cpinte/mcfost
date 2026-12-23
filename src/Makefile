@@ -406,7 +406,8 @@ release_utils :
 	  gh release upload $(UTILS_TAG) mcfost_utils.tgz Version --repo $(UTILS_REPO) --clobber ; \
 	else \
 	  gh release create $(UTILS_TAG) mcfost_utils.tgz Version --repo $(UTILS_REPO) --title "MCFOST utils $(UTILS_VERSION)" \
-	    --notes "Data files of mcfost (MCFOST_UTILS), version $(UTILS_VERSION). Installed and updated by mcfost -setup and mcfost -update_utils. The Source code archives are added by GitHub and are not the data files." \
+	    --notes "$$(printf '%s\n\n%s' "Data files of mcfost (MCFOST_UTILS), version $(UTILS_VERSION). Installed and updated by mcfost -setup and mcfost -update_utils." \
+	      "The Source code archives are added by GitHub and are not the data files.")" \
 	    --prerelease --latest=false ; \
 	fi && \
 	gh release upload $(UTILS_TAG) mcfost_utils.sha1 --repo $(UTILS_REPO) --clobber
