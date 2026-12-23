@@ -786,8 +786,10 @@ subroutine mcfost_setup()
 
   ! Utils: downloaded if missing or not the required version. If the required version is
   ! installed (e.g. restored from a CI cache), only a new release is downloaded, and the
-  ! installed utils are kept with a warning if no source answers
-  if (abs(installed_utils_version() - required_utils_version) < 1e-3) then
+  ! installed utils are kept with a warning if no source answers. The data directory is
+  ! checked too: make writes utils/Version alone (Makefile, mcfost_env.o)
+  if ((abs(installed_utils_version() - required_utils_version) < 1e-3) .and. &
+       is_dir(trim(mcfost_utils)//"/Dust")) then
      call update_utils(.false., ltolerant=.true.)
   else
      call get_utils()
@@ -1226,6 +1228,7 @@ subroutine update_utils(lforce_update, ltolerant)
   character(len=64) :: sha1_server, sha1_installed
   logical :: lupdate, lok
 
+  sha1_server = ""
   utils_current_version =  get_mcfost_utils_version()
   write(*,*) "Installed MCFOST UTILS version ", utils_current_version
   write(*,*) "Required MCFOST UTILS version  ", required_utils_version
@@ -1254,7 +1257,14 @@ subroutine update_utils(lforce_update, ltolerant)
      if (.not.lupdate) write(*,*) "MCFOST UTILS is up-to-date"
   endif
 
-  if (lupdate) call get_utils()
+  if (lupdate) then
+     ! sha1 already known (release check): no second request, same source
+     if (len_trim(sha1_server) == 40) then
+        call get_utils(sha1_server)
+     else
+        call get_utils()
+     endif
+  endif
 
   return
 
@@ -1262,9 +1272,12 @@ end subroutine update_utils
 
 !***********************************************************
 
-subroutine get_utils()
+subroutine get_utils(sha1_release)
   ! Downloads the utils of the required version, checks the sha1 of the tarball
   ! before extracting it and saves the sha1 to detect later releases
+  ! sha1_release: sha1 already read by get_utils_sha1 (i_utils_source set), not read again
+
+  character(len=*), intent(in), optional :: sha1_release
 
   character(len=2048) :: cmd
   character(len=512) :: tarball
@@ -1277,13 +1290,18 @@ subroutine get_utils()
   write(*,*) "Downloading MCFOST UTILS "//trim(utils_version_string())//" (this may take a while) ..."
 
   ! sha1 of the release, from the first source that answers: the tarball is then taken from it
-  call get_utils_sha1(sha1_server, lok)
+  if (present(sha1_release)) then
+     sha1_server = sha1_release
+     lok = .true.
+  else
+     call get_utils_sha1(sha1_server, lok)
+  endif
   if (.not.lok) call error("Cannot get MCFOST UTILS "//trim(utils_version_string()), &
        msg2="tried: "//trim(utils_sources_list()), msg3="this version may not be released yet")
   write(*,*) "from "//trim(utils_url())//"mcfost_utils.tgz"
 
   cmd = "mkdir -p "//shell_quote(mcfost_utils)//" ; curl -f -s -S -L --retry 3 --retry-delay 5 "// &
-       trim(utils_url())//"mcfost_utils.tgz -o "//shell_quote(tarball)
+       shell_quote(trim(utils_url())//"mcfost_utils.tgz")//" -o "//shell_quote(tarball)
   call system_call(cmd, syst_status)
   if (syst_status /= 0) then
      call system_call("rm -f "//shell_quote(tarball), syst_status)
@@ -1375,7 +1393,7 @@ subroutine get_utils_sha1(sha1, lok)
      i_utils_source = i
      ! --connect-timeout: a server that does not answer is skipped quickly
      call system_call("mkdir -p "//shell_quote(mcfost_utils)//" ; curl -f -s -S -L --connect-timeout 10 "// &
-          "--retry 2 --retry-delay 5 "//trim(utils_url())//"mcfost_utils.sha1 -o "// &
+          "--retry 2 --retry-delay 5 "//shell_quote(trim(utils_url())//"mcfost_utils.sha1")//" -o "// &
           shell_quote(filename), syst_status)
      sha1 = ""
      if (syst_status == 0) sha1 = read_sha1(filename)

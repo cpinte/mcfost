@@ -14,8 +14,10 @@ runs:
       shell: bash
       run: |
         version=$(sed -n 's/.*required_utils_version *= *\([0-9.]*\).*/\1/p' src/mcfost_env.f90)
+        # the hash alone: an error page served with HTTP 200 must not reach GITHUB_OUTPUT
         sha1=$(curl -fsL --connect-timeout 10 \
-          "https://github.com/cpinte/mcfost/releases/download/utils-${version}/mcfost_utils.sha1" || true)
+          "https://github.com/cpinte/mcfost/releases/download/utils-${version}/mcfost_utils.sha1" \
+          | grep -oE '[0-9a-f]{40}' | head -n 1 || true)
         echo "version=${version}" >> "$GITHUB_OUTPUT"
         echo "sha1=${sha1:-unknown}" >> "$GITHUB_OUTPUT"
 
