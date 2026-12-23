@@ -118,8 +118,8 @@ def upload_github(tarball, repo, dry_run):
         run(["gh", "release", "create", RELEASE_TAG, "--repo", repo,
              "--title", "MCFOST test suite reference data",
              "--notes", "Reference data of the mcfost test suite, one file per version "
-             "(test_suite/get_test_data.sh names the version in use). The Source code "
-             "archives are added by GitHub and are not the data files.",
+             "(test_suite/get_test_data.sh names the version in use).\n\n"
+             "The Source code archives are added by GitHub and are not the data files.",
              "--prerelease", "--latest=false"], dry_run=dry_run)
     # no --clobber: a published name always refers to the same data
     run(["gh", "release", "upload", RELEASE_TAG, str(tarball), "--repo", repo], dry_run=dry_run)
