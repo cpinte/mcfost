@@ -12,8 +12,12 @@ runs:
       shell: bash
       run: echo "file=$(sed -n 's/^TEST_DATA_FILE="\(.*\)"/\1/p' test_suite/get_test_data.sh)" >> "$GITHUB_OUTPUT"
 
-    - name: cache reference data
-      uses: actions/cache@v4
+    # Explicit restore and save: in a composite action, the post step of actions/cache
+    # evaluates `path` without the outputs of the earlier steps (test_suite/ was saved,
+    # 2.3 GB, under a cache version that the restore never matches).
+    - name: restore reference data
+      id: restore
+      uses: actions/cache/restore@v4
       with:
         path: test_suite/${{ steps.test-data.outputs.file }}
         key: mcfost-test-data-${{ runner.os }}-${{ steps.test-data.outputs.file }}
@@ -22,3 +26,12 @@ runs:
       shell: bash
       working-directory: test_suite
       run: ./get_test_data.sh
+
+    # saved as soon as it is downloaded, whatever the outcome of the tests; parallel jobs
+    # race for the key, the others only log a warning
+    - name: save reference data
+      if: steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: test_suite/${{ steps.test-data.outputs.file }}
+        key: mcfost-test-data-${{ runner.os }}-${{ steps.test-data.outputs.file }}
