@@ -20,6 +20,9 @@ env:
 
 jobs:
   build-and-test:
+    # releases of mcfost only (tags v*): the data releases (utils-<version>, test-data) must
+    # not run the tests nor receive binaries. Benchmark and release need this job.
+    if: ${{ github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v') }}
     strategy:
       fail-fast: false
       matrix:
