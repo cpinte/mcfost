@@ -4,12 +4,48 @@ description: "Test mcfost"
 runs:
   using: "composite"
   steps:
+    # Utils cached per runner OS, required version and release (sha1 of the tarball): the
+    # download is only needed when the release changes. mcfost -setup then checks the release:
+    # it updates a restored older release of the same version, and keeps the restored utils
+    # with a warning if no download source answers. Relative path: github.workspace is the
+    # host path in container jobs.
+    - name: utils version and release
+      id: utils
+      shell: bash
+      run: |
+        version=$(sed -n 's/.*required_utils_version *= *\([0-9.]*\).*/\1/p' src/mcfost_env.f90)
+        sha1=$(curl -fsL --connect-timeout 10 \
+          "https://github.com/cpinte/mcfost/releases/download/utils-${version}/mcfost_utils.sha1" || true)
+        echo "version=${version}" >> "$GITHUB_OUTPUT"
+        echo "sha1=${sha1:-unknown}" >> "$GITHUB_OUTPUT"
+
+    - name: restore utils
+      id: restore-utils
+      uses: actions/cache/restore@v4
+      with:
+        path: utils
+        key: mcfost-utils-${{ runner.os }}-${{ steps.utils.outputs.version }}-${{ steps.utils.outputs.sha1 }}
+        restore-keys: mcfost-utils-${{ runner.os }}-${{ steps.utils.outputs.version }}-
+
     - name: run mcfost set up (downloads additional files)
       shell: bash
       working-directory: src
-      env:
-        MCFOST_UTILS: ${{ github.workspace }}/utils
-      run: ./mcfost -setup
+      run: MCFOST_UTILS="$GITHUB_WORKSPACE/utils" ./mcfost -setup
+
+    # saved under the release actually installed (utils/.sha1, written by mcfost), unless the
+    # exact key was restored
+    - name: installed utils release
+      id: installed
+      if: steps.restore-utils.outputs.cache-hit != 'true'
+      shell: bash
+      run: echo "sha1=$(cat utils/.sha1 2>/dev/null || echo unknown)" >> "$GITHUB_OUTPUT"
+
+    - name: save utils
+      if: steps.restore-utils.outputs.cache-hit != 'true' && steps.installed.outputs.sha1 != 'unknown'
+      uses: actions/cache/save@v4
+      with:
+        path: utils
+        key: mcfost-utils-${{ runner.os }}-${{ steps.utils.outputs.version }}-${{ steps.installed.outputs.sha1 }}
 
     - name: download reference data for test suite
       shell: bash

@@ -784,7 +784,14 @@ subroutine mcfost_setup()
   character(len=512) :: s
   integer ::  mcfost_git
 
-  call get_utils()
+  ! Utils: downloaded if missing or not the required version. If the required version is
+  ! installed (e.g. restored from a CI cache), only a new release is downloaded, and the
+  ! installed utils are kept with a warning if no source answers
+  if (abs(installed_utils_version() - required_utils_version) < 1e-3) then
+     call update_utils(.false., ltolerant=.true.)
+  else
+     call get_utils()
+  endif
   ! Write date of the last time an update was searched for
   call write_last_update(0_8)
 
@@ -1205,13 +1212,15 @@ end subroutine mcfost_v
 
 !***********************************************************
 
-subroutine update_utils(lforce_update)
+subroutine update_utils(lforce_update, ltolerant)
   ! The utils are released per version (utils_sources in mcfost_env: GitHub release
   ! utils-<version>, then the IPAG server), this binary uses the version it requires.
   ! The installed utils are updated if their version is not the required one, or if
   ! the release on the server has changed (sha1 of the tarball, saved by get_utils).
+  ! ltolerant: if no source answers and the required version is installed, keep it (warning)
 
   logical, intent(in) :: lforce_update
+  logical, intent(in), optional :: ltolerant
 
   real :: utils_current_version
   character(len=64) :: sha1_server, sha1_installed
@@ -1229,8 +1238,17 @@ subroutine update_utils(lforce_update)
   else
      write(*,*) "Checking last release of MCFOST UTILS "//trim(utils_version_string())//" ..."
      call get_utils_sha1(sha1_server, lok)
-     if (.not.lok) call error("Cannot get the MCFOST UTILS release "//trim(utils_version_string()), &
-          msg2="tried: "//trim(utils_sources_list()))
+     if (.not.lok) then
+        if (present(ltolerant)) then
+           if (ltolerant) then
+              call warning("Cannot check the MCFOST UTILS release "//trim(utils_version_string())// &
+                   ": keeping the installed utils", msg2="tried: "//trim(utils_sources_list()))
+              return
+           endif
+        endif
+        call error("Cannot get the MCFOST UTILS release "//trim(utils_version_string()), &
+             msg2="tried: "//trim(utils_sources_list()))
+     endif
      sha1_installed = read_sha1(trim(mcfost_utils)//"/"//trim(utils_sha1_file))
      lupdate = (sha1_installed /= sha1_server)
      if (.not.lupdate) write(*,*) "MCFOST UTILS is up-to-date"
@@ -1392,6 +1410,25 @@ function read_sha1(filename)
   read_sha1 = adjustl(line(i+1:))
 
 end function read_sha1
+
+!***********************************************************
+
+real function installed_utils_version()
+  ! Version of the installed utils, 0 if there are none (no error, unlike get_mcfost_utils_version)
+
+  integer :: ios
+  logical :: lexist
+
+  installed_utils_version = 0.0
+  inquire(file=trim(mcfost_utils)//"/Version", exist=lexist)
+  if (.not.lexist) return
+  open(unit=1, file=trim(mcfost_utils)//"/Version", status='old', iostat=ios)
+  if (ios /= 0) return
+  read(1,*,iostat=ios) installed_utils_version
+  if (ios /= 0) installed_utils_version = 0.0
+  close(unit=1)
+
+end function installed_utils_version
 
 !***********************************************************
 
