@@ -92,6 +92,12 @@ ifeq ($(SYSTEM), ifort)
     endif
     FC= ifort
     FFLAGS= -fpp -O3 -fp-model fast=2 -traceback
+    ifneq ($(IS_DARWIN),1)
+        # JCC erratum (Skylake family): jumps crossing or ending on a 32-byte boundary
+        # miss the decoded-uop cache, the speed then depends on where the code lands
+        # (up to 4 % on Voronoi grids after unrelated edits). Verified on Linux only.
+        FFLAGS+= -mbranches-within-32B-boundaries
+    endif
     DBLFLAG= -r8
     DEBUGFLAG= -check all -g -fpe0 -traceback -no-ftz \
                -warn uninitialized -warn unused -warn truncated_source
