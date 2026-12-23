@@ -11,6 +11,20 @@ runs:
         MCFOST_UTILS: ${{ github.workspace }}/utils
       run: ./mcfost -setup
 
+    # Reference data cached per runner OS and version: a published version is never
+    # replaced, so the name of the tarball is the key. get_test_data.sh uses a valid
+    # cached tarball without downloading it.
+    - name: reference data version
+      id: test-data
+      shell: bash
+      run: echo "file=$(sed -n 's/^TEST_DATA_FILE="\(.*\)"/\1/p' test_suite/get_test_data.sh)" >> "$GITHUB_OUTPUT"
+
+    - name: cache reference data
+      uses: actions/cache@v4
+      with:
+        path: test_suite/${{ steps.test-data.outputs.file }}
+        key: mcfost-test-data-${{ runner.os }}-${{ steps.test-data.outputs.file }}
+
     - name: download reference data for test suite
       shell: bash
       working-directory: test_suite

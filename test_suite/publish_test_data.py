@@ -1,45 +1,43 @@
 #!/usr/bin/env python3
 """Regenerate and publish the mcfost test-suite reference data.
 
-Automates the workflow that was previously done by hand:
-
   1. Build mcfost single-threaded (mono=yes) for reproducible reference data.
   2. Run compute_test_suite.sh to (re)generate test_data/<model>/data_*.
-  3. Package test_data/ into a dated, git-sha-tagged tarball, matching the
-     existing naming convention (test_data_<sha>_<DD_MM_YYYY>.tgz).
-  4. Upload the tarball to Google Drive via rclone, and update
+  3. Package test_data/ into a dated, git-sha-tagged tarball
+     (test_data_<sha>_<DD_MM_YYYY>.tgz).
+  4. Upload the tarball to the GitHub release "test-data" of mcfost (created
+     the first time: prerelease, not marked as latest, so that
+     releases/latest/download keeps serving the mcfost binaries), and update
      get_test_data.sh so the test suite fetches the new version.
 
-Each stage can be skipped independently (e.g. to only re-package data you
-already generated, or to test the publish step without rebuilding). By
-default the script packages, uploads and rewrites get_test_data.sh; pass
---dry-run to print what the package/upload/rewrite steps would do instead,
-since those touch the shared Google Drive artifact every CI run depends on.
+Each version is a separate file of the same release and is never replaced:
+a published name always refers to the same data (the CI caches the tarball by
+name). Versions published before December 2026 are on Google Drive
+(TEST_DATA_ID in get_test_data.sh, used as a fallback); new versions are on
+GitHub only, so TEST_DATA_ID is cleared.
 
-Requirements for the upload step:
-  - rclone (https://rclone.org/drive/), configured once with a remote that
-    points at the shared Google Drive folder already hosting test_data_*.tgz:
-        rclone config
-    (name the remote anything; pass it via --remote NAME:path/to/folder,
-    or set MCFOST_TEST_DATA_REMOTE in your environment.)
-  - That folder must already be shared as "anyone with the link can view" so
-    get_test_data.sh's anonymous download link keeps working for new files
-    added to it (Drive normally applies a folder's sharing setting to new
-    files uploaded into it, but double-check the first time).
+Each stage can be skipped independently. By default the script packages,
+uploads and rewrites get_test_data.sh; pass --dry-run to print what the
+package/upload/rewrite steps would do instead, since those touch the
+published data every CI run depends on.
+
+Requirements for the upload step: the GitHub CLI (https://cli.github.com),
+logged in with write access to the repository (gh auth login).
 
 Usage examples:
   # Full publish, dry-run first to see what would change:
-  ./publish_test_data.py --remote gdrive:mcfost_test_data --dry-run
+  ./publish_test_data.py --dry-run
 
   # Actually do it, once you're happy with the dry-run output:
-  ./publish_test_data.py --remote gdrive:mcfost_test_data
+  ./publish_test_data.py
 
   # Package and upload the existing test_data/, without rebuilding or
   # re-running the calculations:
-  ./publish_test_data.py --upload-only --remote ...
+  ./publish_test_data.py --upload-only
 
-  # Upload a tarball that was already packaged (e.g. after a failed upload):
-  ./publish_test_data.py --upload-only --tarball test_data_<sha>_<date>.tgz --remote ...
+  # Upload a tarball that was already packaged (e.g. after a failed upload,
+  # or a version previously published on Google Drive):
+  ./publish_test_data.py --upload-only --tarball test_data_<sha>_<date>.tgz
 
   # Only build + generate + tar, skip the upload entirely:
   ./publish_test_data.py --no-upload
@@ -105,45 +103,44 @@ def make_tarball(sha, tag_date, dry_run):
     return path
 
 
-def parse_drive_file_id(link):
-    # rclone link returns either .../file/d/<id>/view or .../open?id=<id>
-    match = re.search(r"/d/([\w-]+)", link) or re.search(r"[?&]id=([\w-]+)", link)
-    return match.group(1) if match else None
+RELEASE_TAG = "test-data"
 
 
-def upload_rclone(tarball, remote, dry_run):
-    print(f"\n== Uploading {tarball.name} to {remote} ==")
-    if shutil.which("rclone") is None:
-        print("  rclone not found - skipping upload.")
-        print("  Install it and run `rclone config` once to set up a Google Drive remote:")
-        print("  https://rclone.org/drive/")
-        return None, None
+def upload_github(tarball, repo, dry_run):
+    print(f"\n== Uploading {tarball.name} to the GitHub release {RELEASE_TAG} of {repo} ==")
+    if shutil.which("gh") is None:
+        print("  GitHub CLI (gh) not found - skipping upload: https://cli.github.com")
+        return False
 
-    remote_path = f"{remote.rstrip('/')}/{tarball.name}"
-    if dry_run:
-        print(f"  [dry-run: would run `rclone copy {tarball} {remote}`]")
-        print(f"  [dry-run: would run `rclone link {remote_path}` to get the shareable ID]")
-        return None, None
-
-    run(["rclone", "copy", str(tarball), remote], dry_run=dry_run)
-    link = subprocess.check_output(["rclone", "link", remote_path], text=True).strip()
-    file_id = parse_drive_file_id(link)
-    if file_id is None:
-        print(f"  Uploaded, but could not parse a file ID out of the link: {link}")
-        print("  You'll need to grab the ID manually from Google Drive and update get_test_data.sh.")
-    return file_id, link
+    exists = subprocess.run(["gh", "release", "view", RELEASE_TAG, "--repo", repo],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if not exists:
+        run(["gh", "release", "create", RELEASE_TAG, "--repo", repo,
+             "--title", "MCFOST test suite reference data",
+             "--notes", "Reference data of the mcfost test suite, one file per version "
+             "(test_suite/get_test_data.sh names the version in use). The Source code "
+             "archives are added by GitHub and are not the data files.",
+             "--prerelease", "--latest=false"], dry_run=dry_run)
+    # no --clobber: a published name always refers to the same data
+    run(["gh", "release", "upload", RELEASE_TAG, str(tarball), "--repo", repo], dry_run=dry_run)
+    return True
 
 
-def update_get_test_data_sh(new_name, new_id, dry_run):
+def update_get_test_data_sh(new_name, dry_run):
     print(f"\n== Updating {GET_TEST_DATA_SH.name} ==")
     text = GET_TEST_DATA_SH.read_text()
 
     old_name_match = re.search(r'TEST_DATA_FILE="([^"]+)"', text)
     old_name = old_name_match.group(1) if old_name_match else None
+    if old_name == new_name:
+        # e.g. a version published on Google Drive copied to GitHub: keep its Drive fallback
+        print(f"  {new_name} is already the version in use: {GET_TEST_DATA_SH.name} unchanged")
+        return
     today = date.today().strftime("%d/%m/%Y")
 
     new_text = re.sub(r'TEST_DATA_FILE="[^"]+"', f'TEST_DATA_FILE="{new_name}"', text)
-    new_text = re.sub(r'TEST_DATA_ID="[^"]+"', f'TEST_DATA_ID="{new_id}"', new_text)
+    # new versions are on GitHub only: no Google Drive fallback
+    new_text = re.sub(r'TEST_DATA_ID="[^"]*"', 'TEST_DATA_ID=""', new_text)
 
     if old_name is not None:
         history_line = f"#{old_name} until {today}\n"
@@ -163,7 +160,7 @@ def update_get_test_data_sh(new_name, new_id, dry_run):
 
     GET_TEST_DATA_SH.write_text(new_text)
     print(f"  updated TEST_DATA_FILE -> {new_name}")
-    print(f"  updated TEST_DATA_ID   -> {new_id}")
+    print("  cleared TEST_DATA_ID (no Google Drive copy)")
     if old_name is not None:
         print(f"  recorded {old_name!r} in the Previous versions block")
 
@@ -194,10 +191,9 @@ def main():
     )
     ap.add_argument("-j", "--jobs", default="1")
     ap.add_argument(
-        "--remote",
-        default=os.environ.get("MCFOST_TEST_DATA_REMOTE", ""),
-        help="rclone remote:path for the shared Drive folder, "
-        "e.g. gdrive:mcfost_test_data (or set MCFOST_TEST_DATA_REMOTE)",
+        "--repo",
+        default="cpinte/mcfost",
+        help="GitHub repository of the test-data release (default: cpinte/mcfost)",
     )
     ap.add_argument(
         "--dry-run",
@@ -240,9 +236,9 @@ def main():
         tarball = make_tarball(sha, tag_date, dry_run=args.dry_run)
 
     if args.dry_run:
-        if args.remote and not args.no_upload:
-            upload_rclone(tarball, args.remote, dry_run=True)
-            update_get_test_data_sh(tarball.name, "<new-file-id>", dry_run=True)
+        if not args.no_upload:
+            upload_github(tarball, args.repo, dry_run=True)
+            update_get_test_data_sh(tarball.name, dry_run=True)
         print(
             "\nThis was a dry run: build/generate ran for real (if not skipped), "
             "but no tarball was written and nothing was uploaded or rewritten. "
@@ -254,27 +250,13 @@ def main():
         print(f"\nDone. Tarball ready at {tarball} - not uploading (--no-upload).")
         return
 
-    if not args.remote:
-        print(
-            "\nNo --remote given (and MCFOST_TEST_DATA_REMOTE is unset) - "
-            "skipping upload. Tarball is ready at:", tarball
-        )
-        return
-
     # We only reach here without --dry-run, so this genuinely uploads and
     # rewrites get_test_data.sh.
-    file_id, link = upload_rclone(tarball, args.remote, dry_run=False)
-    if file_id:
-        print(f"  uploaded, file id = {file_id}")
-        print(f"  link: {link}")
-        update_get_test_data_sh(tarball.name, file_id, dry_run=False)
+    if upload_github(tarball, args.repo, dry_run=False):
+        update_get_test_data_sh(tarball.name, dry_run=False)
         print("\nDone. Review the change to get_test_data.sh and commit it.")
     else:
-        print(
-            "\nUpload step did not produce a usable file ID - "
-            "get_test_data.sh was left untouched. Update it by hand."
-        )
-
+        print(f"\nNot uploaded - get_test_data.sh was left untouched. Tarball is ready at {tarball}")
 
 if __name__ == "__main__":
     main()
