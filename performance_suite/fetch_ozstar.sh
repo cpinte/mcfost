@@ -14,7 +14,7 @@ mkdir -p "$script_dir/results/logs"
 # queue on stderr, archive on stdout
 # shellcheck disable=SC2016
 ozssh "echo 'Jobs on OzSTAR:' >&2 ; squeue -u \$USER -n mcfost-benchmark,mcfost-profile -o '%.10i %.14j %.8T %.10M %R' >&2 ; \
-       cd $REMOTE_BASE && tar -cf - results logs" | \
-    tar -xf - -C "$script_dir/results" -s '|^results/||'   # bsdtar (macOS): results/x -> results/x, logs/x -> results/logs/x
+       cd $REMOTE_BASE && tar -cf - -C results . -C .. logs" | \
+    tar -xf - -C "$script_dir/results"   # results/x -> results/x, logs/x -> results/logs/x (GNU and BSD tar)
 echo "Results in $script_dir/results, job and build logs in $script_dir/results/logs (not under version control)"
 ls -t "$script_dir/results" | grep -v '^logs$' | head -5

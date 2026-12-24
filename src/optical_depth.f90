@@ -120,7 +120,8 @@ subroutine physical_length(id,pkt,extrin,ltot,flag_sortie)
            ! and return it to the starting point
            icell = icell_old
            xio = x_old ; yio = y_old ; zio = z_old
-           pkt%ct = pkt%ct + lsum ! path to the dark zone; the return to x_old is not counted
+           ! path to the dark-zone face (lsum ends at x0) and back to x_old
+           pkt%ct = pkt%ct + lsum + sqrt((x0-x_old)**2 + (y0-y_old)**2 + (z0-z_old)**2)
            pkt%u = u ; pkt%v = v ; pkt%w = w
            pkt%x = xio ; pkt%y = yio ; pkt%z = zio
            pkt%icell = icell
