@@ -50,6 +50,7 @@ test_data=$script_dir/../test_suite/test_data
 [ -d "$test_data/discF_00500" ] || { echo "ERROR: $test_data/discF_00500 not found" ; exit 1 ; }
 
 work=$(mktemp -d "${JOBFS:-${TMPDIR:-/tmp}}/mcfost_profile.XXXXXX")
+trap 'rm -rf "$work"' EXIT   # also on failure (perf.data, VTune results)
 sed -E -e "s/^[[:space:]]*[^[:space:]]+([[:space:]]+nbr_photons_eq_th)/  $packets\1/" \
     "$test_data/discF_00500/discF_00500.para" > "$work/phantom.para"
 
@@ -125,5 +126,4 @@ for r in $(seq 1 "$repeats"); do
     done
 done
 
-rm -rf "$work"
 echo "Profiles in $out"

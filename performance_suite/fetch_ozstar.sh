@@ -5,7 +5,8 @@
 # Settings in ozstar.conf.
 # Then: ./compare_benchmark.py results/<file>.tsv
 
-set -e
+# pipefail: a failed ssh is an error, not an empty archive
+set -eo pipefail
 
 # shellcheck source=ozstar_common.sh
 source "$(cd "$(dirname "$0")" && pwd)/ozstar_common.sh"

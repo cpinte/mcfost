@@ -1345,6 +1345,7 @@ subroutine run_sed_mc()
               call emit_packet_ISM(id, pkt%icell,pkt%x,pkt%y,pkt%z,pkt%u,pkt%v,pkt%w,pkt%Stokes,lintersect)
               pkt%flag_ISM = .true.
               pkt%flag_star = .false.
+              pkt%flag_direct_star = .false.
               pkt%flag_scatt = .false.
               pkt%alive = .true.
               pkt%ct = 0.0_dp
@@ -1473,6 +1474,7 @@ subroutine emit_packet(id, pkt, lintersect)
 
   lintersect = .true.
   pkt%flag_scatt = .false.
+  pkt%flag_direct_star = .false. ! set by propagate_packet
   pkt%alive = .true.
   pkt%ct = 0.0_dp
 

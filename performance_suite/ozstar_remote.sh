@@ -88,11 +88,19 @@ for c in $compilers; do
             (cd "$wt/src" && eval "MCFOST_GIT=1 make $opts -j$build_jobs" > "$log" 2>&1) || \
                 { echo "ERROR: build of $label with $c failed, see $log" ;
                   tail -20 "$log" ; exit 1 ; }
-            # ifort/ifx ignore an unknown option with a warning (#10006), gfortran errors out
-            if grep -q -E "ignoring unknown option|#10006|unrecognized command.line option" "$log"; then
-                echo "ERROR: the compiler ignored an option of 'make $opts':"
-                grep -m3 -E "ignoring unknown option|#10006|unrecognized command.line option" "$log"
-                rm -f "$wt/src/mcfost" ; exit 1
+            # ifort/ifx ignore an unknown option with a warning (#10006), gfortran errors out.
+            # Fatal for a variant (-t), which would otherwise be identical to the default
+            # build; a warning for a default build (e.g. a Makefile flag unknown to an old ifort)
+            pat="ignoring unknown option|#10006|unrecognized command.line option"
+            if grep -q -E "$pat" "$log"; then
+                rest=${b#*=}
+                if [ -n "${rest#*=}" ]; then
+                    echo "ERROR: the compiler ignored an option of 'make $opts':"
+                    grep -m3 -E "$pat" "$log"
+                    rm -f "$wt/src/mcfost" ; exit 1
+                fi
+                echo "WARNING: the compiler ignored an option (see $log):"
+                grep -m3 -E "$pat" "$log"
             fi
             echo "$opts" > "$wt/.build_options"
         elif [ -f "$wt/.build_options" ] && [ "$(cat "$wt/.build_options")" != "$opts" ]; then
