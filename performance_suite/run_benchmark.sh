@@ -116,6 +116,7 @@ fi
     echo "# host: $host"
     echo "# cpu: $(cpu_model)"
     echo "# numa_nodes: $(numa_nodes)"
+    echo "# compiler: ${BENCHMARK_COMPILER:-unknown}"
     echo "# omp_num_threads: $OMP_NUM_THREADS"
     echo "# omp_proc_bind: ${OMP_PROC_BIND:-unset}"
     echo "# omp_places: ${OMP_PLACES:-unset}"

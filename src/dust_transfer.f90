@@ -1,6 +1,7 @@
 module dust_transfer
 
   use parameters
+  use photon_packets, only : photon_packet
   use grains
   use naleat, only : seed, stream, gtype
   use dust_prop
@@ -817,15 +818,13 @@ subroutine mc_photon_loop(lambda_in, n_photons2, n_phot_lim, nnfot1_start, laffi
   logical, intent(in) :: laffichage
 
   ! Local variables
-  real(kind=dp), dimension(4) :: Stokes
-  integer :: id, icell, capt, ibar, n_photons1_cumul, n_photons2_local, nnfot1
+  type(photon_packet) :: pkt
+  integer :: id, capt, ibar, n_photons1_cumul, n_photons2_local, nnfot1
   real :: rand
-  logical :: lpacket_alive, lintersect, flag_star, flag_scatt, flag_ISM
-  real(kind=dp) :: x, y, z, u, v, w
+  logical :: lintersect
   real(kind=dp), target :: nnfot2, n_phot_sed2
   real(kind=dp), pointer :: p_nnfot2
   real(kind=dp) :: n_phot_envoyes_in_loop
-  integer :: lambda, p_lambda
 
   ibar = 1
   n_photons1_cumul = 0
@@ -833,9 +832,9 @@ subroutine mc_photon_loop(lambda_in, n_photons2, n_phot_lim, nnfot1_start, laffi
   ! OMP parallel photon transport loop
   !$omp parallel &
   !$omp default(none) &
-  !$omp private(lambda, p_lambda, n_photons2_local) &
-  !$omp private(id,icell,lpacket_alive,lintersect,p_nnfot2,nnfot2,n_phot_sed2,n_phot_envoyes_in_loop,rand) &
-  !$omp private(x,y,z,u,v,w,Stokes,flag_star,flag_ISM,flag_scatt,capt,nnfot1) &
+  !$omp private(pkt, n_photons2_local) &
+  !$omp private(id,lintersect,p_nnfot2,nnfot2,n_phot_sed2,n_phot_envoyes_in_loop,rand) &
+  !$omp private(capt,nnfot1) &
   !$omp shared(lambda_in, n_photons2, nnfot1_start,n_photons_loop,capt_sup,n_phot_lim,lscatt_ray_tracing1) &
   !$omp shared(n_phot_envoyes,nb_proc,l_p_lambda_is_lambda) &
   !$omp shared(stream,laffichage,lmono,lmono0,lProDiMo,lML,letape_th,tab_lambda,n_photons_lambda, n_photons1_cumul,ibar)
@@ -872,25 +871,23 @@ subroutine mc_photon_loop(lambda_in, n_photons2, n_phot_lim, nnfot1_start, laffi
         ! Wavelength choice
         if (.not.lmono) then
            rand = sprng(stream(id))
-           call select_wl_em(rand,lambda)
+           call select_wl_em(rand,pkt%lambda)
         else
-           lambda = lambda_in
+           pkt%lambda = lambda_in
         endif
-        n_phot_envoyes(lambda,id) = n_phot_envoyes(lambda,id) + 1.0_dp
+        n_phot_envoyes(pkt%lambda,id) = n_phot_envoyes(pkt%lambda,id) + 1.0_dp
 
-        p_lambda = merge(lambda, 1, l_p_lambda_is_lambda)
+        pkt%p_lambda = merge(pkt%lambda, 1, l_p_lambda_is_lambda)
 
         ! Packet emission
-        call emit_packet(id,lambda, icell,x,y,z,u,v,w,stokes,flag_star,flag_ISM,lintersect)
-        lpacket_alive = .true.
+        call emit_packet(id, pkt, lintersect)
 
         ! Packet propagation
-        if (lintersect) call propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes, &
-             flag_star,flag_ISM,flag_scatt,lpacket_alive)
+        if (lintersect) call propagate_packet(id, pkt)
 
         ! The packet has now exited : on le met dans le bon capteur
-        if (lpacket_alive.and.(.not.flag_ISM)) then
-           call capteur(id,lambda,icell,x,y,z,u,v,w,Stokes,flag_star,flag_scatt,capt)
+        if (pkt%alive.and.(.not.pkt%flag_ISM)) then
+           call capteur(id, pkt, capt)
            if (capt == capt_sup) n_phot_sed2 = n_phot_sed2 + 1.0_dp ! number of photons received for step 2
         endif
      enddo photon !nnfot2
@@ -1207,14 +1204,15 @@ subroutine run_sed_mc()
 
   implicit none
 
-  integer :: lambda, p_lambda, lambda_tmp, p_lambda_tmp
+  integer :: lambda, p_lambda
   integer :: ibin, iaz, itime, nnfot1_start, n_photons2, nnfot1, n_lambda_sed, id, icell
+  type(photon_packet) :: pkt
   real :: n_phot_lim, time, tau
   real(kind=dp) :: x, y, z, u, v, w, nnfot2, lmin, lmax
   real(kind=dp), dimension(4) :: Stokes
   integer(kind=8) :: time_1, time_2, time_RT, time_source_fct
   logical :: laffichage, lscatt_ray_tracing1_save, lscatt_ray_tracing2_save
-  logical :: flag_star, flag_ISM, flag_scatt, lpacket_alive, lintersect, lcompute_dust_prop
+  logical :: lintersect, lcompute_dust_prop
 
   time_source_fct = 0 ; time_RT = 0
   lmono = .true.
@@ -1334,8 +1332,7 @@ subroutine run_sed_mc()
         !$omp parallel &
         !$omp default(none) &
         !$omp shared(lambda,p_lambda,n_photons_lambda,n_photons_loop,n_phot_envoyes_ISM) &
-        !$omp private(id, flag_star,flag_ISM,flag_scatt,nnfot1,x,y,z,u,v,w,stokes) &
-        !$omp private(lintersect,icell,lpacket_alive,nnfot2, lambda_tmp, p_lambda_tmp)
+        !$omp private(id, nnfot1, pkt, lintersect, nnfot2)
 
         !$omp do schedule(dynamic,1)
         do nnfot1=1,n_photons_loop
@@ -1345,18 +1342,21 @@ subroutine run_sed_mc()
            photon_ISM : do while (nnfot2 < n_photons_lambda)
               n_phot_envoyes_ISM(lambda,id) = n_phot_envoyes_ISM(lambda,id) + 1.0_dp
 
-              call emit_packet_ISM(id, icell,x,y,z,u,v,w,stokes,lintersect)
-              flag_ISM = .true.
-              flag_star = .false.
+              call emit_packet_ISM(id, pkt%icell,pkt%x,pkt%y,pkt%z,pkt%u,pkt%v,pkt%w,pkt%Stokes,lintersect)
+              pkt%flag_ISM = .true.
+              pkt%flag_star = .false.
+              pkt%flag_direct_star = .false.
+              pkt%flag_scatt = .false.
+              pkt%alive = .true.
+              pkt%ct = 0.0_dp
 
               if (.not.lintersect) then
                  cycle photon_ISM
               else
                  nnfot2 = nnfot2 + 1.0_dp
-                 lambda_tmp = lambda
-                 p_lambda_tmp = p_lambda
-                 call propagate_packet(id,lambda_tmp,p_lambda_tmp,icell,x,y,z,u,v,w,stokes, &
-                      flag_star,flag_ISM,flag_scatt,lpacket_alive)
+                 pkt%lambda = lambda   ! propagate_packet changes the wavelength of absorbed packets
+                 pkt%p_lambda = p_lambda
+                 call propagate_packet(id, pkt)
               endif
            enddo photon_ISM
         enddo
@@ -1450,20 +1450,16 @@ end subroutine run_sed_mc
 
 !***********************************************************
 
-subroutine emit_packet(id,lambda, icell,x0,y0,z0,u0,v0,w0,stokes,flag_star,flag_ISM,lintersect)
+subroutine emit_packet(id, pkt, lintersect)
+  ! Emits a packet at wavelength pkt%lambda (set by the caller): position, direction, Stokes vector,
+  ! cell and flags
   ! C. Pinte
   ! 27/05/09
 
-  integer, intent(in) :: id, lambda
-
-  ! Packet position and direction
-  integer, intent(out) :: icell
-  real(kind=dp), intent(out) :: x0,y0,z0,u0,v0,w0
-  real(kind=dp), dimension(4), intent(out) :: Stokes
+  integer, intent(in) :: id
+  type(photon_packet), intent(inout) :: pkt
   logical, intent(out) :: lintersect
 
-  ! Packet properties
-  logical, intent(out) :: flag_star, flag_ISM
   real :: rand, rand2, rand3, rand4
   integer :: i_star
 
@@ -1472,9 +1468,15 @@ subroutine emit_packet(id,lambda, icell,x0,y0,z0,u0,v0,w0,stokes,flag_star,flag_
   real :: hc_lk, correct_spot, cos_thet_spot, x_spot, y_spot, z_spot
 
 
-  ! TODO : flag_scat et flag_direct_star, id en argument ??
+  associate(lambda => pkt%lambda, icell => pkt%icell, x0 => pkt%x, y0 => pkt%y, z0 => pkt%z, &
+       u0 => pkt%u, v0 => pkt%v, w0 => pkt%w, Stokes => pkt%Stokes, &
+       flag_star => pkt%flag_star, flag_ISM => pkt%flag_ISM)
 
   lintersect = .true.
+  pkt%flag_scatt = .false.
+  pkt%flag_direct_star = .false. ! set by propagate_packet
+  pkt%alive = .true.
+  pkt%ct = 0.0_dp
 
   rand = sprng(stream(id))
   if (rand <= frac_E_stars(lambda)) then ! Emission depuis �toile
@@ -1552,13 +1554,15 @@ subroutine emit_packet(id,lambda, icell,x0,y0,z0,u0,v0,w0,stokes,flag_star,flag_
      call emit_packet_ISM(id,icell,x0,y0,z0,u0,v0,w0,stokes,lintersect)
   endif !(rand < prob_E_star)
 
+  end associate
+
   return
 
 end subroutine emit_packet
 
 !***********************************************************
 
-subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_star,flag_ISM,flag_scatt,lpacket_alive)
+subroutine propagate_packet(id, pkt)
   ! C. Pinte
   ! 27/05/09
   ! Added the case where Mueller matrices are given as inputs
@@ -1576,13 +1580,7 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
   use radiation_field, only : xKJ_abs, xN_abs
 
   integer, intent(in) :: id
-  integer, intent(inout) :: lambda, p_lambda
-  integer, target, intent(inout) :: icell
-  real(kind=dp), intent(inout) :: x,y,z,u,v,w
-  real(kind=dp), dimension(4), intent(inout) :: stokes
-
-  logical, intent(inout) :: flag_star, flag_ISM, lpacket_alive
-  logical, intent(out) :: flag_scatt
+  type(photon_packet), intent(inout) :: pkt
 
   real(kind=dp), dimension(4,4) :: M
   real(kind=dp) :: u1,v1,w1, phi, cospsi
@@ -1591,13 +1589,18 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
   integer :: step_count
   integer :: igrain, itheta
   integer :: n_iteractions_in_cell, icell_old
-  integer, pointer :: p_icell
+  integer :: p_icell ! dust cell: icell with variable dust, icell1 otherwise (only physical_length changes icell)
   real :: tau, dvol
   ! Random numbers in double precision: sprng returns a double in [0,1), which a single-precision
   ! variable rounds to 1.0 for 3e-8 of the draws (>= 1 - 2**-25)
   real(kind=dp) :: rand, rand2, rand_tau
 
-  logical :: flag_direct_star, flag_sortie
+  logical :: flag_sortie
+
+  associate(lambda => pkt%lambda, p_lambda => pkt%p_lambda, icell => pkt%icell, &
+       x => pkt%x, y => pkt%y, z => pkt%z, u => pkt%u, v => pkt%v, w => pkt%w, Stokes => pkt%Stokes, &
+       flag_star => pkt%flag_star, flag_direct_star => pkt%flag_direct_star, flag_ISM => pkt%flag_ISM, &
+       flag_scatt => pkt%flag_scatt, lpacket_alive => pkt%alive)
 
   flag_scatt = .false.
   flag_sortie = .false.
@@ -1608,11 +1611,7 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
      flag_direct_star = .false.
   endif
 
-  if (lvariable_dust) then
-     p_icell => icell
-  else
-     p_icell => icell1
-  endif
+  p_icell = merge(icell, icell1, lvariable_dust)
 
   ! Loop over packet interactions:
   ! - advance the packet
@@ -1641,7 +1640,7 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
               if (chi_tr_MRW(lambda, p_icell) * kappa_factor(icell) * d_step >= gamma_cut_MRW) then
                  call compute_MRW_band_opacities(id, icell, d_step, chi_trans_cell, kappa_abs_ref, sigma_leak)
                  if (d_step * chi_trans_cell > gamma_MRW) then
-                    call make_MRW_step_cutoff(id, x, y, z, u, v, w, d_step, chi_trans_cell, sigma_leak, ct, lleak)
+                    call make_MRW_step_cutoff(id, pkt, d_step, chi_trans_cell, sigma_leak, ct, lleak)
                     n_MRW_walks(id) = n_MRW_walks(id) + 1
                     if (lleak) n_MRW_leaks(id) = n_MRW_leaks(id) + 1
 
@@ -1676,9 +1675,9 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
 
                     d_step = (1.0_dp - mrw_wall_safety) * d
                     if ((mrw_chain_mode == 2) .and. (step_count > 1)) then
-                       call make_MRW_step(id, x, y, z, u, v, w, d_step, chi_trans_cell, ct, 0.0_dp)
+                       call make_MRW_step(id, pkt, d_step, chi_trans_cell, ct, 0.0_dp)
                     else
-                       call make_MRW_step(id, x, y, z, u, v, w, d_step, chi_trans_cell, ct, z_extrap_MRW)
+                       call make_MRW_step(id, pkt, d_step, chi_trans_cell, ct, z_extrap_MRW)
                     endif
 
                     ! Continuous path-length absorption deposition (matching save_radiation_field)
@@ -1731,7 +1730,8 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
 
      ! now that MRW is done, we perform the normal propagation
      icell_old = icell
-     call physical_length(id,lambda,p_lambda,Stokes,icell,x,y,z,u,v,w,flag_star,flag_direct_star,tau,dvol,flag_sortie,lpacket_alive)
+     call physical_length(id,pkt,tau,dvol,flag_sortie)
+     if (lvariable_dust) p_icell = icell
      if (icell == icell_old) then
         n_iteractions_in_cell = n_iteractions_in_cell + 1
         !write(*,*) "icell=", icell, n_iteractions_in_cell
@@ -1894,6 +1894,8 @@ subroutine propagate_packet(id,lambda,p_lambda,icell,x,y,z,u,v,w,stokes,flag_sta
      endif ! tab_albedo_pos
 
   enddo infinie
+
+  end associate
 
   write(*,*) "BUG propagate_packet"
   return
@@ -2514,16 +2516,15 @@ subroutine compute_tau_surface_map(lambda,tau,ibin,iaz)
   real(kind=dp), dimension(3) :: uvw, x_plan_image, x, y_plan_image, center, dx, dy, Icorner
   real(kind=dp), dimension(3,nb_proc) :: pixelcenter
 
-  integer :: i,j, id, p_lambda, icell
+  integer :: i,j, id, p_lambda
 
   real :: ltot
-  real(kind=dp) :: l, taille_pix, x0, y0, z0, u0, v0, w0
-  logical :: lintersect, flag_star, flag_direct_star, flag_sortie, lpacket_alive
+  real(kind=dp) :: l, taille_pix, x0, y0, z0
+  logical :: lintersect, flag_sortie
 
-  real(kind=dp), dimension(4) :: Stokes
+  type(photon_packet) :: pkt
 
   p_lambda=lambda
-  Stokes(1) = 1 ; Stokes(2:4) = 0.
 
   ! Viewing direction for ray-tracing
   u = tab_u_RT(ibin,iaz) ;  v = tab_v_RT(ibin,iaz) ;  w = tab_w_RT(ibin) ;
@@ -2564,8 +2565,7 @@ subroutine compute_tau_surface_map(lambda,tau,ibin,iaz)
   ! Loop over image pixels
   !$omp parallel &
   !$omp default(none) &
-  !$omp private(i,j,id,Stokes,icell,lintersect,x0,y0,z0,u0,v0,w0) &
-  !$omp private(flag_star,flag_direct_star,ltot,flag_sortie,lpacket_alive) &
+  !$omp private(i,j,id,pkt,lintersect,ltot,flag_sortie) &
   !$omp shared(tau,Icorner,lambda,P_lambda,pixelcenter,dx,dy,u,v,w) &
   !$omp shared(taille_pix,npix_x,npix_y,ibin,iaz,tau_surface_map,move_to_grid)
   id = 1 ! For sequential code
@@ -2577,26 +2577,23 @@ subroutine compute_tau_surface_map(lambda,tau,ibin,iaz)
         ! Bottom-left corner of the pixel
         pixelcenter(:,id) = Icorner(:) + (i-0.5_dp) * dx(:) + (j-0.5_dp) * dy(:)
 
-        x0 = pixelcenter(1,id)
-        y0 = pixelcenter(2,id)
-        z0 = pixelcenter(3,id)
-
-        ! Ray tracing: propagating in the other direction
-        u0 = -u ; v0 = -v ; w0 = -w
+        ! Stokes = 0: physical_length stores the radiation field along the path, and a non-zero
+        ! energy would add a spurious source to the scattered-light images (X135)
+        pkt = photon_packet(x = pixelcenter(1,id), y = pixelcenter(2,id), z = pixelcenter(3,id), &
+             u = -u, v = -v, w = -w, & ! Ray tracing: propagating in the other direction
+             Stokes = 0.0_dp, lambda = lambda, p_lambda = p_lambda)
 
         ! Go to the grid edge: reverse propagation
-        call move_to_grid(id, x0,y0,z0,u0,v0,w0, icell,lintersect)
+        call move_to_grid(id, pkt%x,pkt%y,pkt%z,pkt%u,pkt%v,pkt%w, pkt%icell,lintersect)
 
         if (lintersect) then ! If hitting the grid, potentially have flux
-           lpacket_alive = .true.
-           call physical_length(id,lambda,p_lambda,Stokes,icell,x0,y0,z0,u0,v0,w0, &
-                flag_star,flag_direct_star,tau,ltot,flag_sortie,lpacket_alive)
+           call physical_length(id,pkt,tau,ltot,flag_sortie)
            if (flag_sortie) then ! We do not reach the surface tau=1
               tau_surface_map(i,j,ibin,iaz,:,id) = 0.0
            else
-              tau_surface_map(i,j,ibin,iaz,1,id) = x0
-              tau_surface_map(i,j,ibin,iaz,2,id) = y0
-              tau_surface_map(i,j,ibin,iaz,3,id) = z0
+              tau_surface_map(i,j,ibin,iaz,1,id) = pkt%x
+              tau_surface_map(i,j,ibin,iaz,2,id) = pkt%y
+              tau_surface_map(i,j,ibin,iaz,3,id) = pkt%z
            endif
         else ! We do not reach the disk
            tau_surface_map(i,j,ibin,iaz,:,id) = 0.0

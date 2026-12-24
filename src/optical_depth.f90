@@ -12,40 +12,52 @@ module optical_depth
   use density
   use stars, only : intersect_stars, star_rad
   use opacity_atom, only : opacity_atom_bb_loc, contopac_atom_loc, Itot, psi
+  use photon_packets, only : photon_packet
 
   implicit none
 
 
   contains
 
-subroutine physical_length(id,lambda,p_lambda,Stokes,icell,xio,yio,zio,u,v,w,flag_star,flag_direct_star,&
-     extrin,ltot,flag_sortie,lpacket_alive)
+subroutine physical_length(id,pkt,extrin,ltot,flag_sortie)
   ! Integration by computing the position of the interface between cells
-  ! Only updates xio, ... if the photon does not exit the nebula (flag_sortie=1)
+  ! Only updates the packet position if the photon does not exit the nebula (flag_sortie=1)
+  ! The packet time pkt%ct is updated with the position: it stays the time at pkt%x
+  ! (escaping packet: time at the last interaction, the arrival delay is pkt%ct - pkt%x . pkt%u)
+  ! The radiation field is stored along the path: for a geometric use (tau-surface map, dark zone),
+  ! pass a packet with Stokes = 0 (a switch here costs 2 % of the Monte Carlo with ifort, X135)
   ! C. Pinte
   ! 05/02/05
 
   implicit none
 
-  integer, intent(in) :: id,lambda, p_lambda
-  integer, intent(inout) :: icell
-  real(kind=dp), dimension(4), intent(in) :: Stokes
-  logical, intent(in) :: flag_star, flag_direct_star
-  real(kind=dp), intent(inout) :: u,v,w
+  integer, intent(in) :: id
+  type(photon_packet), intent(inout) :: pkt
   real, intent(in) :: extrin
-  real(kind=dp), intent(inout) :: xio,yio,zio
   real, intent(out) :: ltot
   logical, intent(out) :: flag_sortie
-  logical, intent(inout) :: lpacket_alive
 
   real(kind=dp) :: x0, y0, z0, x1, y1, z1, x_old, y_old, z_old, extr
-  real(kind=dp) :: l, tau, opacity, l_contrib, l_void_before
+  real(kind=dp) :: l, tau, opacity, l_contrib, l_void_before, lsum
   integer :: icell_in, icell_old, next_cell, previous_cell, icell_star, i_star
   integer, target :: icell0
 
   logical :: lcell_not_empty, lstop, lintersect_stars
 
   integer, pointer :: p_icell
+
+  ! Local copies of the packet: the cell loop works on plain local variables (no aliasing),
+  ! the packet is updated at the returns where it changes
+  integer :: lambda, p_lambda, icell
+  real(kind=dp) :: xio, yio, zio, u, v, w
+  real(kind=dp), dimension(4) :: Stokes
+  logical :: flag_star, flag_direct_star
+
+  lambda = pkt%lambda ; p_lambda = pkt%p_lambda ; icell = pkt%icell
+  xio = pkt%x ; yio = pkt%y ; zio = pkt%z
+  u = pkt%u ; v = pkt%v ; w = pkt%w
+  Stokes = pkt%Stokes
+  flag_star = pkt%flag_star ; flag_direct_star = pkt%flag_direct_star
 
   lstop = .false.
   flag_sortie = .false.
@@ -60,6 +72,7 @@ subroutine physical_length(id,lambda,p_lambda,Stokes,icell,xio,yio,zio,u,v,w,fla
   icell0 = 0 ! to define previous_cell
 
   ltot = 0.0
+  lsum = 0.0_dp
 
   ! Calculates the scattering angles for the given propagation direction
   if ((.not.letape_th).and.lscatt_ray_tracing1) call angles_scatt_rt1(id,u,v,w)
@@ -90,7 +103,7 @@ subroutine physical_length(id,lambda,p_lambda,Stokes,icell,xio,yio,zio,u,v,w,fla
      endif
      if (lintersect_stars) then
         if (icell0 == icell_star) then
-           lpacket_alive = .false.
+           pkt%alive = .false.
            flag_sortie = .true.
            return
         endif
@@ -107,6 +120,11 @@ subroutine physical_length(id,lambda,p_lambda,Stokes,icell,xio,yio,zio,u,v,w,fla
            ! and return it to the starting point
            icell = icell_old
            xio = x_old ; yio = y_old ; zio = z_old
+           ! path to the dark-zone face (lsum ends at x0) and back to x_old
+           pkt%ct = pkt%ct + lsum + sqrt((x0-x_old)**2 + (y0-y_old)**2 + (z0-z_old)**2)
+           pkt%u = u ; pkt%v = v ; pkt%w = w
+           pkt%x = xio ; pkt%y = yio ; pkt%z = zio
+           pkt%icell = icell
            flag_sortie= .false.
            return
         endif
@@ -144,6 +162,7 @@ subroutine physical_length(id,lambda,p_lambda,Stokes,icell,xio,yio,zio,u,v,w,fla
         extr=extr-tau
         ltot=ltot+l
      endif
+     lsum = lsum + l ! packet time, double precision (ltot is single precision)
 
      ! Store the radiation fields
      if (lcell_not_empty) call save_radiation_field(id,lambda,p_lambda, icell0, Stokes, l_contrib, &
@@ -155,6 +174,7 @@ subroutine physical_length(id,lambda,p_lambda,Stokes,icell,xio,yio,zio,u,v,w,fla
         xio=x0+l*u
         yio=y0+l*v
         zio=z0+l*w
+        pkt%ct = pkt%ct + lsum
 
         icell = icell0
 
@@ -172,6 +192,8 @@ subroutine physical_length(id,lambda,p_lambda,Stokes,icell,xio,yio,zio,u,v,w,fla
            endif
         endif ! todo: nothing is done in the Voronoi case ???
 
+        pkt%x = xio ; pkt%y = yio ; pkt%z = zio
+        pkt%icell = icell
         return
      endif ! lstop
 
@@ -1450,15 +1472,11 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
   real(kind=dp) :: x0, y0, z0, u0, v0, w0
   real :: total_sum, angle, dvol1, phi, r0
 
-  logical :: flag_direct_star = .false.
-  logical :: flag_star = .false.
-  logical :: flag_sortie, lpacket_alive
+  logical :: flag_sortie
 
-  real(kind=dp), dimension(4) :: Stokes
+  type(photon_packet) :: pkt ! Stokes = 0: physical_length stores the radiation field along the path
 
   integer, pointer :: p_icell
-
-  lpacket_alive = .true.
 
   if (lvariable_dust) then
      p_icell => icell
@@ -1545,9 +1563,9 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
               u0=cos(angle)
               v0=0.0
               w0=sin(angle)
-              Stokes(:) = 0.0_dp ; !Stokes(1) = 1.0_dp ; ! Why was it at 1?? it messes up the radiation fields!!!
-              call physical_length(id,lambda,p_lambda,Stokes,icell, x0,y0,z0,u0,v0,w0, &
-                   flag_star,flag_direct_star,tau_max,dvol1,flag_sortie,lpacket_alive)
+              pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, Stokes=0.0_dp, &
+                   lambda=lambda, p_lambda=p_lambda, icell=icell)
+              call physical_length(id,pkt,tau_max,dvol1,flag_sortie)
               if (.not.flag_sortie) then ! the photon does not exit
                  ! the cell and those below are in the dark zone
                  do jj=1,j
@@ -1578,9 +1596,9 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
                  u0=cos(angle)
                  v0=0.0
                  w0=sin(angle)
-                 Stokes(:) = 0.0_dp ; Stokes(1) = 1.0_dp ;
-                 call physical_length(id,lambda,p_lambda,Stokes,icell,x0,y0,z0,u0,v0,w0, &
-                      flag_star,flag_direct_star,tau_max,dvol1,flag_sortie,lpacket_alive)
+                 pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, Stokes=0.0_dp, &
+                      lambda=lambda, p_lambda=p_lambda, icell=icell)
+                 call physical_length(id,pkt,tau_max,dvol1,flag_sortie)
                  if (.not.flag_sortie) then ! the photon does not exit
                     ! the cell and those below are in the dark zone
                     do jj=1,j
@@ -1608,9 +1626,9 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
                  u0=cos(angle)
                  v0=0.0
                  w0=sin(angle)
-                 Stokes(:) = 0.0_dp ; Stokes(1) = 1.0_dp ;
-                 call physical_length(id,lambda,p_lambda,Stokes,icell,x0,y0,z0,u0,v0,w0, &
-                      flag_star,flag_direct_star,tau_max,dvol1,flag_sortie,lpacket_alive)
+                 pkt = photon_packet(x=x0, y=y0, z=z0, u=u0, v=v0, w=w0, Stokes=0.0_dp, &
+                      lambda=lambda, p_lambda=p_lambda, icell=icell)
+                 call physical_length(id,pkt,tau_max,dvol1,flag_sortie)
                  if (.not.flag_sortie) then ! the photon does not exit
                     ! the cell and those below are in the dark zone
                     do jj=1,-1

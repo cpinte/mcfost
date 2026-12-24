@@ -1,6 +1,7 @@
 module MRW
   use mcfost_env, only : dp
   use constants, only : pi
+  use photon_packets, only : photon_packet
 
   implicit none
 
@@ -306,14 +307,16 @@ contains
 
   !----------------------------------------------
 
-  subroutine make_MRW_step(id, x,y,z, u,v,w, d, chi_trans, ct, z_extrap)
+  subroutine make_MRW_step(id, pkt, d, chi_trans, ct, z_extrap)
+    ! Moves the packet to the surface of the sphere of radius d and draws its exit direction;
+    ! ct: path in the walk [AU], added to the packet time
     ! z_extrap: extrapolation length [transport mean free paths], default z_extrap_MRW
 
     use naleat, only : random_isotropic_direction
 
     integer, intent(in) :: id
-    real(kind=dp), intent(inout) :: x, y, z
-    real(kind=dp), intent(out) :: u, v, w, ct
+    type(photon_packet), intent(inout) :: pkt
+    real(kind=dp), intent(out) :: ct
     real(kind=dp), intent(in) :: d, chi_trans
     real(kind=dp), intent(in), optional :: z_extrap
 
@@ -321,12 +324,12 @@ contains
 
     ! Place photon randomly on sphere of radius d (R0) around current position
     call random_isotropic_direction(id, un, vn, wn)
-    x = x + un * d
-    y = y + vn * d
-    z = z + wn * d
+    pkt%x = pkt%x + un * d
+    pkt%y = pkt%y + vn * d
+    pkt%z = pkt%z + wn * d
 
     ! Outgoing direction on the sphere surface
-    call sample_exit_direction(id, un, vn, wn, u, v, w, d * chi_trans)
+    call sample_exit_direction(id, un, vn, wn, pkt%u, pkt%v, pkt%w, d * chi_trans)
 
     ! Sample y0 from cumulative exit distribution P(t) and solve Eq. (8) of Min et al. (2009):
     ! D = 1 / (3 * chi_trans), cst_ct = 3 / pi^2, where chi_trans [AU^-1] is the local
@@ -337,6 +340,7 @@ contains
     if (present(z_extrap)) z_ex = z_extrap
     y_sample = sample_zeta(id)
     ct = -log(y_sample) * cst_ct * chi_trans * (d + z_ex / chi_trans)**2
+    pkt%ct = pkt%ct + ct
 
     return
 
@@ -431,18 +435,18 @@ contains
 
   !----------------------------------------------
 
-  subroutine make_MRW_step_cutoff(id, x,y,z, u,v,w, d, chi_trans, sigma_leak, ct, lleak)
+  subroutine make_MRW_step_cutoff(id, pkt, d, chi_trans, sigma_leak, ct, lleak)
     ! Walk of the thick band (frequency cutoff, see lmrw_cutoff): escape time of the diffusion
     ! (as make_MRW_step, z_extrap_MRW) competing with the leak into the thin band, exponential with
     ! rate sigma_leak [AU^-1]. Escape: the packet is moved to the sphere surface, exit law.
     ! Leak (lleak): the packet is moved to its survival-conditioned position at the leak time,
-    ! isotropic direction. ct: path in the walk [AU]
+    ! isotropic direction. ct: path in the walk [AU], added to the packet time
     use naleat, only : stream, random_isotropic_direction
 #include "sprng_f.h"
 
     integer, intent(in) :: id
-    real(kind=dp), intent(inout) :: x, y, z
-    real(kind=dp), intent(out) :: u, v, w, ct
+    type(photon_packet), intent(inout) :: pkt
+    real(kind=dp), intent(out) :: ct
     real(kind=dp), intent(in) :: d, chi_trans, sigma_leak
     logical, intent(out) :: lleak
 
@@ -464,16 +468,17 @@ contains
        ct = t_leak
        ! tau = D t / R_e^2, D = 1 / (3 chi_trans)
        r = min(sample_leak_radius(id, ct / (3.0_dp * chi_trans * R_e**2)) * R_e, d)
-       x = x + un * r
-       y = y + vn * r
-       z = z + wn * r
-       call random_isotropic_direction(id, u, v, w)
+       pkt%x = pkt%x + un * r
+       pkt%y = pkt%y + vn * r
+       pkt%z = pkt%z + wn * r
+       call random_isotropic_direction(id, pkt%u, pkt%v, pkt%w)
     else
-       x = x + un * d
-       y = y + vn * d
-       z = z + wn * d
-       call sample_exit_direction(id, un, vn, wn, u, v, w, d * chi_trans)
+       pkt%x = pkt%x + un * d
+       pkt%y = pkt%y + vn * d
+       pkt%z = pkt%z + wn * d
+       call sample_exit_direction(id, un, vn, wn, pkt%u, pkt%v, pkt%w, d * chi_trans)
     endif
+    pkt%ct = pkt%ct + ct
 
   end subroutine make_MRW_step_cutoff
 
