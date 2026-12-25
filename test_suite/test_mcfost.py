@@ -469,20 +469,24 @@ def test_mol_nlte():
     assert np.all(np.isfinite(lines)) and lines.max() > 0
 
 
-def test_mol_dust_scattering():
+@pytest.mark.parametrize("model_name", ["ref3.0", "ref4.1_multi"])
+def test_mol_dust_scattering(model_name):
     # Dust scattered continuum in the line maps (default, -no_mol_dust_scatt to remove it):
     # the continuum of the line cube must match the continuum image computed at the
-    # wavelength of each transition (same pixels and inclinations in ref3.0), in total flux
+    # wavelength of each transition (same pixels and inclinations), in total flux
     # outside the central pixels (the line maps only have the star there). Without the
     # scattered light, the line continuum is off by up to 65 % (ref3.0, albedo ~0.9 at mm).
+    # ref4.1_multi has nLTE and nRE grains: their thermal emission and absorption must
+    # be in the line continuum too.
     if not compute_models:
         pytest.skip("Only run when computing models")
-    root_dir = "ref3.0_mol_dust_scattering"
+    root_dir = model_name+"_mol_dust_scattering"
     clean_results(root_dir)
     for d in ["scatt", "no_scatt"]:
         os.makedirs(root_dir+"/"+d+"/data_th")
-        shutil.copy("test_data/ref3.0/data_th/Temperature.fits.gz", root_dir+"/"+d+"/data_th")
-    para = "test_data/ref3.0/ref3.0.para"
+        for f in glob.glob("test_data/"+model_name+"/data_th/Temperature*.fits.gz"):
+            shutil.copy(f, root_dir+"/"+d+"/data_th")
+    para = "test_data/"+model_name+"/"+model_name+".para"
     run_mcfost(para, root_dir+"/scatt", "-mol -no_T", timeout=600)
     run_mcfost(para, root_dir+"/no_scatt", "-mol -no_T -no_mol_dust_scatt", timeout=600)
 

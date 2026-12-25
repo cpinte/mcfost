@@ -1639,4 +1639,23 @@ end subroutine read_sublimation_law_file
 
 !******************************************************************************
 
+real(dp) function kappa_abs_cont(p_icell,lambda)
+  ! Absorption opacity of all the grains (LTE, nLTE and nRE), without kappa_factor.
+  ! kappa_abs_LTE only covers the LTE grains: when there are other grains, the absorption is
+  ! extinction minus scattering. Used by the continuum of the line transfer.
+
+  integer, intent(in) :: p_icell, lambda
+
+  if (lonly_LTE) then
+     kappa_abs_cont = kappa_abs_LTE(p_icell,lambda)
+  else
+     kappa_abs_cont = kappa(p_icell,lambda) * (1.0_dp - tab_albedo_pos(p_icell,lambda))
+  endif
+
+  return
+
+end function kappa_abs_cont
+
+!******************************************************************************
+
 end module dust_prop

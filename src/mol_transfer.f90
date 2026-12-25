@@ -1174,10 +1174,12 @@ subroutine init_dust_mol(imol)
            !-- endif
 
            T = Tdust(icell)
-           ! On ne fait que du scattering isotropique dans les raies pour le moment ...
-           emissivite_dust(icell,iTrans) = kappa_abs_LTE(p_icell,iTrans) * kappa_factor(icell) * Bnu(freq,T) ! + kappa_sca(iTrans,ri,zj,phik) * Jnu
+           emissivite_dust(icell,iTrans) = kappa_abs_LTE(p_icell,iTrans) * kappa_factor(icell) * Bnu(freq,T)
         enddo ! icell
      enddo ! itrans
+
+     ! Thermal emission of the nLTE and nRE grains (as calc_Jth for the continuum images)
+     if (.not.lonly_LTE) call emissivity_non_LTE_grains(iTrans_min,iTrans_max)
 
   else ! .not.ldust_mol
      kappa = 0.0
@@ -1191,6 +1193,75 @@ subroutine init_dust_mol(imol)
   return
 
 end subroutine init_dust_mol
+
+!***********************************************************
+
+subroutine emissivity_non_LTE_grains(iTrans_min,iTrans_max)
+  ! Adds the thermal emission of the nLTE (one temperature per grain size) and nRE
+  ! (temperature probability distribution) grains to emissivite_dust [W m^-3 Hz^-1 sr^-1 x AU/m]
+
+  use temperature, only : Tdust_1grain, Tdust_1grain_nRE, Proba_Tdust, l_RE, init_tab_Temp
+
+  integer, intent(in) :: iTrans_min, iTrans_max
+
+  integer :: iTrans, icell, l, p_l, T, alloc_status
+  real(kind=dp) :: freq, emis
+  real(kind=dp), dimension(:), allocatable :: B_T
+
+  if (lnRE) then
+     if (.not.allocated(tab_Temp)) then
+        allocate(tab_Temp(n_T), stat=alloc_status)
+        if (alloc_status > 0) call error('Allocation error tab_Temp (mol)')
+     endif
+     call init_tab_Temp()
+     allocate(B_T(n_T))
+  endif
+
+  do iTrans=iTrans_min,iTrans_max
+     freq = Transfreq(iTrans)
+
+     if (lnRE) then
+        do T=1,n_T
+           B_T(T) = Bnu(freq,tab_Temp(T))
+        enddo
+     endif
+
+     !$omp parallel do default(none) &
+     !$omp shared(n_cells,iTrans,freq,lRE_nLTE,lnRE,grain_RE_nLTE_start,grain_RE_nLTE_end,grain_nRE_start,grain_nRE_end) &
+     !$omp shared(grain,lvariable_dust,Tdust_1grain,Tdust_1grain_nRE,Proba_Tdust,l_RE,n_T,B_T) &
+     !$omp shared(C_abs_norm,dust_density_o_n_grains,n_grains,emissivite_dust) &
+     !$omp private(icell,l,p_l,T,emis) schedule(dynamic,100)
+     do icell=1,n_cells
+        emis = 0.0_dp
+        if (lRE_nLTE) then
+           do l=grain_RE_nLTE_start,grain_RE_nLTE_end
+              p_l = merge(l, grain(l)%zone, lvariable_dust)
+              emis = emis + C_abs_norm(l,iTrans) * dust_density_o_n_grains(p_l,icell) * n_grains(l) * &
+                   Bnu(freq,Tdust_1grain(l,icell))
+           enddo
+        endif
+        if (lnRE) then
+           do l=grain_nRE_start,grain_nRE_end
+              p_l = merge(l, grain(l)%zone, lvariable_dust)
+              if (l_RE(l,icell)) then ! the grain has a temperature
+                 emis = emis + C_abs_norm(l,iTrans) * dust_density_o_n_grains(p_l,icell) * n_grains(l) * &
+                      Bnu(freq,Tdust_1grain_nRE(l,icell))
+              else ! temperature probability distribution
+                 emis = emis + C_abs_norm(l,iTrans) * dust_density_o_n_grains(p_l,icell) * n_grains(l) * &
+                      sum(B_T(:) * Proba_Tdust(:,l,icell))
+              endif
+           enddo
+        endif
+        emissivite_dust(icell,iTrans) = emissivite_dust(icell,iTrans) + emis
+     enddo
+     !$omp end parallel do
+  enddo
+
+  if (lnRE) deallocate(B_T)
+
+  return
+
+end subroutine emissivity_non_LTE_grains
 
 !***********************************************************
 

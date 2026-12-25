@@ -481,7 +481,7 @@ subroutine clean_mem_dust_mol()
   deallocate(tab_albedo)
   deallocate(C_ext, C_sca, C_abs, C_abs_norm, tab_g)
   !deallocate(kappa_abs_LTE)
-  deallocate(tab_albedo_pos)
+  ! tab_albedo_pos is kept: kappa_abs_cont needs it (freed by dealloc_emission_mol)
   if (allocated(tab_g_pos)) deallocate(tab_g_pos)
 
   return
@@ -905,6 +905,8 @@ subroutine dealloc_emission_mol()
   ! Deallocates what was not freed by clean_mem_dust_mol
   deallocate(tab_lambda, tab_delta_lambda, tab_lambda_inf, tab_lambda_sup)
   deallocate(kappa,kappa_abs_LTE,kappa_factor,emissivite_dust)
+  if (allocated(tab_albedo_pos)) deallocate(tab_albedo_pos)
+  if (allocated(kappa_abs_nLTE)) deallocate(kappa_abs_nLTE)
 
   call deallocate_stellar_spectra()
 

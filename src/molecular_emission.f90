@@ -646,7 +646,7 @@ subroutine J_mol_loc(id,icell,n_rayons,ispeed)
   do iTrans=1, nTrans_tot
      total_sum = 0.0_dp
      J = 0.0_dp
-     kappa_cont = kappa_abs_LTE(p_icell,iTrans) * kappa_factor(icell)
+     kappa_cont = kappa_abs_cont(p_icell,iTrans) * kappa_factor(icell)
      do iray=1, n_rayons
         P(:) =  Doppler_P_x_freq(:,iray,id)
         opacity(:) = kappa_mol_o_freq(icell,iTrans) * P(:) + kappa_cont
@@ -671,7 +671,7 @@ subroutine J_mol_loc(id,icell,n_rayons,ispeed)
      do iray=1, n_rayons
         do iTrans=1, nTrans_tot
            P(:) =  Doppler_P_x_freq(:,iray,id)
-           opacity(:) = kappa_mol_o_freq2(icell,iTrans) * P(:) + kappa_abs_LTE(p_icell,iTrans) * kappa_factor(icell)
+           opacity(:) = kappa_mol_o_freq2(icell,iTrans) * P(:) + kappa_abs_cont(p_icell,iTrans) * kappa_factor(icell)
            etau(:) = exp(-ds(iray,id) * opacity(:)) ! exp(-tau)
 
            Snu(:) = ( emissivite_mol_o_freq2(icell,iTrans) * P(:) + emissivite_dust(icell,iTrans) ) &

@@ -284,9 +284,11 @@ transition, with ``nbr_photons_image`` packets and the phase function of the dus
 continuum image. The continuum opacity in the line ray tracing is then the extinction and the dust
 emissivity includes the scattered light, with ray-tracing method 2 in 2D with a single azimuth and
 method 1 otherwise (or with ``-rt1``). The non-LTE level populations still use the absorption-only
-continuum, and the line photons scattered by the dust are not included.
+continuum, and the line photons scattered by the dust are not included. The thermal emission and
+absorption of the continuum include all the grain types (LTE, non-LTE and out of equilibrium), in
+the line maps and in the non-LTE level populations.
 
-``-no_mol_dust_scatt``: no dust scattered continuum in the line maps (absorption-only continuum, the previous behaviour)
+``-no_mol_dust_scatt``: no dust scattered continuum in the line maps (absorption-only continuum)
 
 ``-freeze-out <T>``: freeze-out molecules (abundance = 0) in regions below this temperature
 

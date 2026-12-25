@@ -1105,11 +1105,11 @@ subroutine optical_length_tot_mol(imol,icell_in,x,y,z,u,v,w, ispeed, tab_speed, 
         do i=1,nTrans
            iTrans = tab_Trans(i) ! selecting the proper transition for ray-tracing
 
-           opacity(:) = kappa_mol_o_freq(icell,iTrans) * P(:) + kappa_abs_LTE(p_icell,iTrans) * kappa_factor(icell)
+           opacity(:) = kappa_mol_o_freq(icell,iTrans) * P(:) + kappa_abs_cont(p_icell,iTrans) * kappa_factor(icell)
 
            ! Optical depth
            dtau_mol(:) =  l_contrib * opacity(:)
-           dtau_c = l_contrib * kappa_abs_LTE(p_icell,iTrans) * kappa_factor(icell)
+           dtau_c = l_contrib * kappa_abs_cont(p_icell,iTrans) * kappa_factor(icell)
 
            ! Updating optical depth for next cell
            ! Warning tau and  tau_c are smaller array (dimension nTrans)
@@ -1717,7 +1717,7 @@ subroutine mol_dust_continuum(icell,p_icell,iTrans,x0,y0,z0,x1,y1,z1,kappa_cont,
      S = dust_source_fct(icell, 0.5_dp*(x0+x1), 0.5_dp*(y0+y1), 0.5_dp*(z0+z1), islot)
      emis_cont = emissivite_dust(icell,iTrans) + kappa_cont * S(1) / Transfreq(iTrans)
   else
-     kappa_cont = kappa_abs_LTE(p_icell,iTrans) * kappa_factor(icell)
+     kappa_cont = kappa_abs_cont(p_icell,iTrans) * kappa_factor(icell)
      emis_cont = emissivite_dust(icell,iTrans)
   endif
 
