@@ -435,10 +435,48 @@ end subroutine realloc_dust_mol
 
 !******************************************************************************
 
+subroutine alloc_phase_function_mol()
+  ! Per-grain Mueller matrices at the line wavelengths (n_lambda = nTrans_tot), for the
+  ! scattered continuum of the lines with the full phase function (aniso_method = 1)
+
+  integer :: alloc_status
+
+  call dealloc_phase_function_mol()
+  allocate(tab_s11(0:nang_scatt,n_grains_tot,n_lambda), tab_s12(0:nang_scatt,n_grains_tot,n_lambda), &
+       tab_s22(0:nang_scatt,n_grains_tot,n_lambda), tab_s33(0:nang_scatt,n_grains_tot,n_lambda), &
+       tab_s34(0:nang_scatt,n_grains_tot,n_lambda), tab_s44(0:nang_scatt,n_grains_tot,n_lambda), &
+       prob_s11(n_lambda,n_grains_tot,0:nang_scatt), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error tab_s11 (mol)')
+  tab_s11 = 0 ; tab_s12 = 0 ; tab_s22 = 0 ; tab_s33 = 0 ; tab_s34 = 0 ; tab_s44 = 0 ; prob_s11 = 0
+
+  return
+
+end subroutine alloc_phase_function_mol
+
+!******************************************************************************
+
+subroutine dealloc_phase_function_mol()
+
+  if (allocated(tab_s11)) deallocate(tab_s11)
+  if (allocated(tab_s12)) deallocate(tab_s12)
+  if (allocated(tab_s22)) deallocate(tab_s22)
+  if (allocated(tab_s33)) deallocate(tab_s33)
+  if (allocated(tab_s34)) deallocate(tab_s34)
+  if (allocated(tab_s44)) deallocate(tab_s44)
+  if (allocated(prob_s11)) deallocate(prob_s11)
+
+  return
+
+end subroutine dealloc_phase_function_mol
+
+!******************************************************************************
+
 subroutine clean_mem_dust_mol()
 
   ! Ne reste que tab_lambda, tab_delta_lambda, tab_lambda_inf, tab_lambda_sup, kappa, emissivite_dust
   ! et star_spectrum, star_spectrum_cumul
+  ! Called at the end of init_dust_mol, or after the scattered continuum of the lines
+  if (.not.allocated(tab_amu1)) return
   deallocate(tab_amu1, tab_amu2,tab_amu1_coating, tab_amu2_coating)
   deallocate(tab_albedo)
   deallocate(C_ext, C_sca, C_abs, C_abs_norm, tab_g)

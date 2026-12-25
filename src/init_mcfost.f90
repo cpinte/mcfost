@@ -50,6 +50,8 @@ subroutine set_default_variables()
   lpah=.false.
   limg=.false.
   lorigine=.false.
+  lmol_dust_scatt=.true.
+  lforce_rt1=.false.
   laggregate=.false.
   lFresnel=.false.
   lFresnel_per_size = .false.
@@ -529,6 +531,9 @@ subroutine initialisation_mcfost()
      case("-origin")
         lorigine=.true.
         i_arg = i_arg+1
+     case("-no_mol_dust_scatt")
+        lmol_dust_scatt=.false.
+        i_arg = i_arg+1
      case("-zoom")
         i_arg = i_arg+1
         lzoom = .true.
@@ -886,6 +891,7 @@ subroutine initialisation_mcfost()
         i_arg = i_arg + 1
         lscatt_ray_tracing=.true.
         lscatt_ray_tracing1=.true.
+        lforce_rt1=.true.
         lscatt_ray_tracing2=.false.
         if (.not.lmc) loutput_mc=.false.
      case("-rt2_angles")
@@ -2210,6 +2216,7 @@ subroutine display_help()
   write(*,*) " "
   write(*,*) "        : -Nrays_mc_step <Nray> : Number of rays for angular quadrature in Monte Carlo step"
   write(*,*) " Options related to molecular emission"
+  write(*,*) "        : -no_mol_dust_scatt : no dust scattered continuum in the line maps (absorption only)"
   write(*,*) "        : -freeze-out <T>"
   write(*,*) "        : -freeze-out_depletion <relative depletion> between 0 and 1"
   write(*,*) "        : -photo-dissociation"
