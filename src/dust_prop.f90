@@ -1239,7 +1239,10 @@ subroutine calc_local_scattering_matrices(lambda)
 
         if (aniso_method==1) then ! full phase function
            ! Propriétés optiques des cellules
-           prob_s11_pos(0,icell,p_lambda)=0.0
+           ! prob(1) is the base of the sum below: it must be reset (stale value on a repeated
+           ! call for the same p_lambda slot, e.g. images and SEDs in step 2, swamps the sum in
+           ! single precision). The diffraction peak missed by the angular grid goes in bin 1.
+           prob_s11_pos(0:1,icell,p_lambda)=0.0
 
            do l=2,nang_scatt ! scattering probability up to angle j, j=0 is skipped because sin(theta) = 0
               theta = real(l)*dtheta
