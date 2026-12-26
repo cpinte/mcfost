@@ -487,8 +487,11 @@ def test_mol_dust_scattering(model_name):
         for f in glob.glob("test_data/"+model_name+"/data_th/Temperature*.fits.gz"):
             shutil.copy(f, root_dir+"/"+d+"/data_th")
     para = "test_data/"+model_name+"/"+model_name+".para"
-    run_mcfost(para, root_dir+"/scatt", "-mol -no_T", timeout=600)
-    run_mcfost(para, root_dir+"/no_scatt", "-mol -no_T -no_mol_dust_scatt", timeout=600)
+    # 10 times fewer packets than the parameter files, for the line and image runs alike,
+    # and no SED: the serial CI runners otherwise exceed the time limits
+    nphot = " -nphot_img 1.28e5"
+    run_mcfost(para, root_dir+"/scatt", "-mol -no_T -no_SED"+nphot, timeout=600)
+    run_mcfost(para, root_dir+"/no_scatt", "-mol -no_T -no_SED -no_mol_dust_scatt"+nphot, timeout=600)
 
     lines_file = output_file(root_dir+"/scatt/data_CO/lines.fits.gz")
     freq = fits.getdata(lines_file, 3)
@@ -501,7 +504,7 @@ def test_mol_dust_scattering(model_name):
     max_dev_ns = 0.0
     for it, nu in enumerate(freq):
         wl = "{:.6f}".format(2.99792458e8 / nu * 1e6)
-        run_mcfost(para, root_dir+"/scatt", "-img "+wl, timeout=600)
+        run_mcfost(para, root_dir+"/scatt", "-img "+wl+nphot, timeout=600)
         image = fits.getdata(output_file(root_dir+"/scatt/data_"+wl+"/RT.fits.gz"))[0,0] # (inclination, y, x)
         for i in range(image.shape[0]):
             ref = image[i][mask].sum()

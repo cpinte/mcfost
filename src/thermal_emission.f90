@@ -322,7 +322,9 @@ subroutine allocate_temperature(Nc)
   endif
 
   if (lnRE) then
-     if ( (.not.ltemp).and.(lsed.or.lmono0.or.lProDiMo.or.lProDiMo2mcfost) ) then ! si ltemp --> tableau alloue ci-dessous
+     ! If ltemp, allocated in allocate_thermal_emission. Otherwise, lect_Temperature
+     ! needs it for any run that reads the nRE temperatures (e.g. -mol -no_SED)
+     if (.not.ltemp) then
         allocate(tab_Temp(n_T), stat=alloc_status)
         if (alloc_status > 0) call error('Allocation error tab_Temp')
         tab_Temp = 0.0
