@@ -41,7 +41,7 @@ module dust_ray_tracing
   ! RT1 : (Q,U) blocks of the rotation matrices of the scattering towards each observer
   ! direction (Stokes_rotation_matrices), for the current packet direction
   real(kind=dp), dimension(:,:,:,:,:), allocatable ::  rop_rt1, rpo_rt1 ! 2,2,RT_n_incl,RT_n_az,nb_proc
-  real(kind=dp), dimension(:,:,:,:), allocatable ::  eps_dust1 !N_type_flux, n_cells, n_az_rt,n_theta_rt
+  real(kind=dp), dimension(:,:,:,:,:), allocatable ::  eps_dust1 ! n_az_rt,n_theta_rt, N_type_flux, n_cells, n_eps
 
   ! RT method 2 : saving specific intensity (2D image)
   real, dimension(:,:,:,:,:), allocatable :: I_spec ! 4, n_theta_I, n_phi_I, n_cells, ncpus
@@ -49,8 +49,8 @@ module dust_ray_tracing
 
   ! Source function: single precision is OK here
   real, dimension(:,:,:,:), allocatable ::  I_sca2 ! n_type_flux, nang_ray_tracing, 2, n_cells
-  real, dimension(:,:,:,:), allocatable ::  eps_dust2 ! n_type_flux, nang_ray_tracing, 2, n_rad, nz
-  real, dimension(:,:,:,:), allocatable ::  eps_dust2_star ! n_type_flux, nang_ray_tracing, 2, n_rad, nz
+  real, dimension(:,:,:,:,:), allocatable ::  eps_dust2 ! n_type_flux, nang_ray_tracing, 0:1, n_cells, n_eps
+  real, dimension(:,:,:,:,:), allocatable ::  eps_dust2_star ! n_Stokes, nang_ray_tracing_star, 0:1, n_cells, n_eps
 
   real, dimension(:,:,:), allocatable ::  cos_thet_ray_tracing, omega_ray_tracing ! nang_ray_tracing, 2 (+z et -z), nb_proc
   real, dimension(:,:,:), allocatable ::  cos_thet_ray_tracing_star, omega_ray_tracing_star ! nang_ray_tracing, 2 (+z et -z), nb_proc
@@ -62,6 +62,15 @@ module dust_ray_tracing
   real, dimension(:,:,:,:,:,:), allocatable :: tau_surface_map ! nx, ny, RT_n_incl, RT_n_az, 3, ncpus
   real, dimension(:,:,:,:,:), allocatable :: tau_map ! nx, ny, RT_n_incl, RT_n_az, ncpus
   real, dimension(:,:,:), allocatable :: stars_map ! nx, ny, 4
+
+  ! Slots of the source functions eps_dust1, eps_dust2 and eps_dust2_star (last dimension).
+  ! Continuum images: a single slot, recomputed for each direction.
+  ! Molecular lines (lmol_dust_scatt): one slot per direction and ray-traced transition,
+  ! filled once per transition after its MC run (see mol_dust_scatt_slot).
+  integer :: n_eps = 1, eps_slot = 1
+  logical :: lmol_scatt_active = .false. ! scattered continuum in the line ray tracing
+  integer, dimension(:), allocatable :: i_mol_scatt ! iTrans -> ray-traced transition index (0: none)
+  integer :: ibin_mol_scatt = 1, iaz_mol_scatt = 1 ! direction of the line map being computed
 
   contains
 
@@ -84,6 +93,50 @@ subroutine alloc_ray_tracing()
   ! Allocates arrays for ray-tracing
   ! C. Pinte
   ! 13/10/08
+
+  integer :: alloc_status
+
+  call alloc_scattering_ray_tracing()
+
+  ! datacube images
+  if (lsed.and.(RT_sed_method == 1)) then
+      allocate(Stokes_ray_tracing(n_lambda,1,1,RT_n_incl,RT_n_az,N_type_flux,nb_proc), stars_map(1,1,1), stat=alloc_status)
+  else
+     allocate(Stokes_ray_tracing(n_lambda,npix_x,npix_y,RT_n_incl,RT_n_az,N_type_flux,nb_proc), stat=alloc_status)
+     if (lsepar_pola.and.llimb_darkening)then
+        allocate(stars_map(npix_x,npix_y,3), stat=alloc_status)
+     else
+        allocate(stars_map(npix_x,npix_y,1), stat=alloc_status)
+     endif
+  endif
+  if (alloc_status > 0) call error('Allocation error Stokes_ray_tracing')
+  Stokes_ray_tracing = 0.0 ; stars_map = 0.0
+
+  if (ltau_surface) then
+     allocate(tau_surface_map(npix_x,npix_y,RT_n_incl,RT_n_az,3,nb_proc), stat=alloc_status)
+     if (alloc_status > 0) call error('Allocation error tau_surface_mao')
+     tau_surface_map = 0.0
+  endif
+
+  if (ltau_map) then
+     allocate(tau_map(npix_x,npix_y,RT_n_incl,RT_n_az,nb_proc), stat=alloc_status)
+     if (alloc_status > 0) call error('Allocation error tau_map')
+     tau_map = 0.0
+  endif
+
+  allocate(J_th(n_cells), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error J_th')
+  J_th = 0.0_dp
+
+  return
+
+end subroutine alloc_ray_tracing
+
+!***********************************************************
+
+subroutine alloc_scattering_ray_tracing()
+  ! Arrays of the scattered radiation field and source functions for ray-tracing (RT1 or
+  ! RT2), without the images: also used for the scattered continuum of the molecular lines
 
   integer :: alloc_status
   real :: mem_size
@@ -119,36 +172,6 @@ subroutine alloc_ray_tracing()
      nang_ray_tracing = 1 ;
   endif
 
-  ! datacube images
-  if (lsed.and.(RT_sed_method == 1)) then
-      allocate(Stokes_ray_tracing(n_lambda,1,1,RT_n_incl,RT_n_az,N_type_flux,nb_proc), stars_map(1,1,1), stat=alloc_status)
-  else
-     allocate(Stokes_ray_tracing(n_lambda,npix_x,npix_y,RT_n_incl,RT_n_az,N_type_flux,nb_proc), stat=alloc_status)
-     if (lsepar_pola.and.llimb_darkening)then
-        allocate(stars_map(npix_x,npix_y,3), stat=alloc_status)
-     else
-        allocate(stars_map(npix_x,npix_y,1), stat=alloc_status)
-     endif
-  endif
-  if (alloc_status > 0) call error('Allocation error Stokes_ray_tracing')
-  Stokes_ray_tracing = 0.0 ; stars_map = 0.0
-
-  if (ltau_surface) then
-     allocate(tau_surface_map(npix_x,npix_y,RT_n_incl,RT_n_az,3,nb_proc), stat=alloc_status)
-     if (alloc_status > 0) call error('Allocation error tau_surface_mao')
-     tau_surface_map = 0.0
-  endif
-
-  if (ltau_map) then
-     allocate(tau_map(npix_x,npix_y,RT_n_incl,RT_n_az,nb_proc), stat=alloc_status)
-     if (alloc_status > 0) call error('Allocation error tau_map')
-     tau_map = 0.0
-  endif
-
-  allocate(J_th(n_cells), stat=alloc_status)
-  if (alloc_status > 0) call error('Allocation error J_th')
-  J_th = 0.0_dp
-
   if (lscatt_ray_tracing1) then
      mem_size = (1.0*N_type_flux + 2) * RT_n_incl * RT_n_az * n_cells * n_az_rt * n_theta_rt * nb_proc * 4 / 1024.**3
      if (mem_size > 0.5) write(*,*) "Trying to allocate", mem_size, "GB for ray-tracing"
@@ -161,7 +184,7 @@ subroutine alloc_ray_tracing()
      if (alloc_status > 0) call error('Allocation error I_scatt')
      I_scatt = 0.0_dp
 
-     allocate(eps_dust1(n_az_rt,n_theta_rt,N_type_flux,n_cells), stat=alloc_status)
+     allocate(eps_dust1(n_az_rt,n_theta_rt,N_type_flux,n_cells,n_eps), stat=alloc_status)
      if (alloc_status > 0) call error('Allocation error eps_dust1')
      eps_dust1 =0._dp
 
@@ -177,13 +200,13 @@ subroutine alloc_ray_tracing()
      if (alloc_status > 0) call error('Allocation error I_spec_star')
      I_spec_star = 0.0_dp
 
-     allocate(eps_dust2(N_type_flux,nang_ray_tracing,0:1,n_cells), &
+     allocate(eps_dust2(N_type_flux,nang_ray_tracing,0:1,n_cells,n_eps), &
           I_sca2(N_type_flux,nang_ray_tracing,0:1,n_cells), stat=alloc_status)
      if (alloc_status > 0) call error('Allocation error eps_dust2')
      eps_dust2 =0.0_dp ; I_sca2 = 0.0_dp ;
 
 
-     allocate(eps_dust2_star(n_Stokes,nang_ray_tracing_star,0:1,n_cells), stat=alloc_status)
+     allocate(eps_dust2_star(n_Stokes,nang_ray_tracing_star,0:1,n_cells,n_eps), stat=alloc_status)
      if (alloc_status > 0) call error('Allocation error eps_dust2_star')
      eps_dust2_star =0.0_dp
 
@@ -208,7 +231,50 @@ subroutine alloc_ray_tracing()
 
   return
 
-end subroutine alloc_ray_tracing
+end subroutine alloc_scattering_ray_tracing
+
+!***********************************************************
+
+subroutine dealloc_scattering_ray_tracing()
+
+  if (allocated(xI_scatt)) deallocate(xI_scatt)
+  if (allocated(I_scatt)) deallocate(I_scatt)
+  if (allocated(eps_dust1)) deallocate(eps_dust1)
+  if (allocated(itheta_rt1)) deallocate(itheta_rt1)
+  if (allocated(sin_scatt_rt1)) deallocate(sin_scatt_rt1)
+  if (allocated(rop_rt1)) deallocate(rop_rt1)
+  if (allocated(rpo_rt1)) deallocate(rpo_rt1)
+  if (allocated(I_spec_star)) deallocate(I_spec_star)
+  if (allocated(eps_dust2)) deallocate(eps_dust2)
+  if (allocated(I_sca2)) deallocate(I_sca2)
+  if (allocated(eps_dust2_star)) deallocate(eps_dust2_star)
+  if (allocated(cos_thet_ray_tracing)) deallocate(cos_thet_ray_tracing, omega_ray_tracing)
+  if (allocated(cos_thet_ray_tracing_star)) deallocate(cos_thet_ray_tracing_star, omega_ray_tracing_star)
+  if (allocated(I_spec)) deallocate(I_spec)
+
+end subroutine dealloc_scattering_ray_tracing
+
+!***********************************************************
+
+integer function mol_scatt_slot(ibin,iaz,iTrans)
+  ! Slot of the source functions holding the scattered continuum of transition iTrans
+  ! towards the direction (ibin,iaz) of a line map (0 if not computed)
+
+  integer, intent(in) :: ibin, iaz, iTrans
+
+  integer :: it
+
+  mol_scatt_slot = 0
+  if (.not.lmol_scatt_active) return
+  it = i_mol_scatt(iTrans)
+  if (it == 0) return
+  if (lscatt_ray_tracing1) then
+     mol_scatt_slot = RT2d_to_RT1d(ibin,iaz) + RT_n_incl*RT_n_az*(it-1)
+  else ! RT2: azimuthal symmetry, the slot does not depend on iaz
+     mol_scatt_slot = ibin + RT_n_incl*(it-1)
+  endif
+
+end function mol_scatt_slot
 
 !***********************************************************
 
@@ -431,12 +497,13 @@ subroutine angles_scatt_rt1(id,u,v,w)
   do ibin=1,RT_n_incl
      do iaz=1, RT_n_az
         cos_scatt = tab_u_rt(ibin,iaz) * u +  tab_v_rt(ibin,iaz) * v + tab_w_rt(ibin) * w
+        cos_scatt = max(min(cos_scatt, 1.0), -1.0) ! rounding: acos and sqrt(1-cos**2) give NaN beyond 1
 
         k = nint(acos(cos_scatt) * real(nang_scatt)/pi) ! TODO : + 1 pour test
         if (k > nang_scatt) k = nang_scatt
         if (k < 1) k = 1
         itheta_rt1(ibin,iaz,id) = k
-        sin_scatt_rt1(ibin,iaz,id) = sqrt(1.0 - cos_scatt**2)
+        sin_scatt_rt1(ibin,iaz,id) = sqrt(max(1.0 - cos_scatt**2, 0.0))
 
         if (lsepar_pola) then
            ! Scattering from the packet direction to the observer direction
@@ -587,13 +654,15 @@ subroutine init_dust_source_fct1(lambda,ibin,iaz)
 
   integer, intent(in) :: lambda, ibin, iaz
 
-  integer :: itype, iRT
+  integer :: itype, iRT, ieps
   integer :: icell, p_icell
   real(kind=dp) :: factor, photon_energy, n_sent_photons, kappa_sca, kappa_ext
 
+  ieps = eps_slot
+
   iRT = RT2d_to_RT1d(ibin, iaz)
 
-  eps_dust1(:,:,:,:) = 0.0_dp
+  eps_dust1(:,:,:,:,ieps) = 0.0_dp
 
   ! Direct thermal emission contribution: J_th computed by calc_Jth, once per wavelength
   !unpolarized_Stokes = 0. ;   unpolarized_Stokes(1) = 1.
@@ -616,7 +685,7 @@ subroutine init_dust_source_fct1(lambda,ibin,iaz)
   !$omp default(none) &
   !$omp private(icell,p_icell,factor,kappa_sca,kappa_ext,itype,I_scatt) &
   !$omp shared(n_cells,photon_energy,volume,n_az_rt,n_theta_rt,kappa,kappa_factor,N_type_flux,lambda,iRT) &
-  !$omp shared(J_th,xI_scatt,eps_dust1,lsepar_pola,lsepar_contrib,n_Stokes,nb_proc,tab_albedo_pos,lvariable_dust,icell1)
+  !$omp shared(J_th,xI_scatt,eps_dust1,ieps,lsepar_pola,lsepar_contrib,n_Stokes,nb_proc,tab_albedo_pos,lvariable_dust,icell1)
 
   p_icell = icell1
 
@@ -635,20 +704,20 @@ subroutine init_dust_source_fct1(lambda,ibin,iaz)
            I_scatt(:,:,itype) = sum(xI_scatt(:,:,itype,iRT,icell,:),dim=3) * factor * kappa_sca
         enddo ! itype
 
-        eps_dust1(:,:,1,icell) =  (I_scatt(:,:,1) +  J_th(icell)) / kappa_ext
+        eps_dust1(:,:,1,icell,ieps) =  (I_scatt(:,:,1) +  J_th(icell)) / kappa_ext
 
         ! TODO : there is might a problem in polarization in 2D
         if (lsepar_pola) then
-           eps_dust1(:,:,2:4,icell) =  I_scatt(:,:,2:4) / kappa_ext
+           eps_dust1(:,:,2:4,icell,ieps) =  I_scatt(:,:,2:4) / kappa_ext
         endif
 
         if (lsepar_contrib) then
-           eps_dust1(:,:,n_Stokes+2,icell) = I_scatt(:,:,n_Stokes+2) / kappa_ext
-           eps_dust1(:,:,n_Stokes+3,icell) = J_th(icell) / kappa_ext
-           eps_dust1(:,:,n_Stokes+4,icell) = I_scatt(:,:,n_Stokes+4) / kappa_ext
+           eps_dust1(:,:,n_Stokes+2,icell,ieps) = I_scatt(:,:,n_Stokes+2) / kappa_ext
+           eps_dust1(:,:,n_Stokes+3,icell,ieps) = J_th(icell) / kappa_ext
+           eps_dust1(:,:,n_Stokes+4,icell,ieps) = I_scatt(:,:,n_Stokes+4) / kappa_ext
         endif ! lsepar_contrib
      else
-        eps_dust1(:,:,:,icell) = 0.0_dp
+        eps_dust1(:,:,:,icell,ieps) = 0.0_dp
      endif ! kappa > 0
   enddo ! icell
   !$omp enddo
@@ -669,7 +738,7 @@ subroutine init_dust_source_fct2(lambda,p_lambda,ibin)
 
 
   integer, intent(in) :: lambda, p_lambda,ibin
-  integer :: iscatt, dir, icell, p_icell
+  integer :: iscatt, dir, icell, p_icell, ieps
   real(kind=dp) :: kappa_ext
 
   real :: Q, U
@@ -679,9 +748,10 @@ subroutine init_dust_source_fct2(lambda,p_lambda,ibin)
      write(*,*) "Scattered specific intensity ..."
   endif
 
+  ieps = eps_slot
   I_sca2 = 0.0_dp
-  eps_dust2_star = 0.0_dp
-  eps_dust2 = 0.0_dp
+  eps_dust2_star(:,:,:,:,ieps) = 0.0_dp
+  eps_dust2(:,:,:,:,ieps) = 0.0_dp
 
   ! Add the scattered stellar radiation field once only
   call calc_Isca_rt2_star(lambda, p_lambda, ibin) ! this is the slow line  : 1.6s over 2.4s  ---> 0.54s after parallelization
@@ -694,7 +764,7 @@ subroutine init_dust_source_fct2(lambda,p_lambda,ibin)
   ! Source function, indices: pola, iscatt, dir, i, j
   !$omp parallel &
   !$omp default(none) &
-  !$omp shared(lambda,n_cells,nang_ray_tracing,eps_dust2,I_sca2,J_th,kappa,kappa_factor,eps_dust2_star,lsepar_pola) &
+  !$omp shared(lambda,n_cells,nang_ray_tracing,eps_dust2,I_sca2,J_th,kappa,kappa_factor,eps_dust2_star,ieps,lsepar_pola) &
   !$omp shared(lsepar_contrib,n_Stokes,nang_ray_tracing_star,nb_proc,tab_albedo_pos,icell1,lvariable_dust) &
   !$omp private(icell,p_icell,dir,iscatt,Q,U,kappa_ext)
   p_icell = icell1
@@ -707,38 +777,38 @@ subroutine init_dust_source_fct2(lambda,p_lambda,ibin)
         ! Loop over ray-tracing directions
         do dir=0,1
            do iscatt = 1, nang_ray_tracing
-              eps_dust2(1,iscatt,dir,icell) =  ( I_sca2(1,iscatt,dir,icell)  +  J_th(icell) ) / kappa_ext
+              eps_dust2(1,iscatt,dir,icell,ieps) =  ( I_sca2(1,iscatt,dir,icell)  +  J_th(icell) ) / kappa_ext
 
               if (lsepar_pola) then
-                 eps_dust2(2:4,iscatt,dir,icell) =  I_sca2(2:4,iscatt,dir,icell)  / kappa_ext
+                 eps_dust2(2:4,iscatt,dir,icell,ieps) =  I_sca2(2:4,iscatt,dir,icell)  / kappa_ext
 
                  ! Transforming to P*I and 2*theta for new interpolation scheme in dust_source_fct()
-                 Q = eps_dust2(2,iscatt,dir,icell) ; U = eps_dust2(3,iscatt,dir,icell)
-                 eps_dust2(2,iscatt,dir,icell) = sqrt(Q**2 + U**2)
-                 eps_dust2(3,iscatt,dir,icell) = atan2(U,Q)
+                 Q = eps_dust2(2,iscatt,dir,icell,ieps) ; U = eps_dust2(3,iscatt,dir,icell,ieps)
+                 eps_dust2(2,iscatt,dir,icell,ieps) = sqrt(Q**2 + U**2)
+                 eps_dust2(3,iscatt,dir,icell,ieps) = atan2(U,Q)
               endif
 
               if (lsepar_contrib) then
-                 eps_dust2(n_Stokes+2,iscatt,dir,icell) =    I_sca2(n_Stokes+2,iscatt,dir,icell) / kappa_ext
-                 eps_dust2(n_Stokes+3,iscatt,dir,icell) =    J_th(icell) / kappa_ext
-                 eps_dust2(n_Stokes+4,iscatt,dir,icell) =    I_sca2(n_Stokes+4,iscatt,dir,icell) / kappa_ext
+                 eps_dust2(n_Stokes+2,iscatt,dir,icell,ieps) =    I_sca2(n_Stokes+2,iscatt,dir,icell) / kappa_ext
+                 eps_dust2(n_Stokes+3,iscatt,dir,icell,ieps) =    J_th(icell) / kappa_ext
+                 eps_dust2(n_Stokes+4,iscatt,dir,icell,ieps) =    I_sca2(n_Stokes+4,iscatt,dir,icell) / kappa_ext
               endif ! lsepar_contrib
            enddo ! iscatt
 
            do iscatt = 1, nang_ray_tracing_star
-              eps_dust2_star(:,iscatt,dir,icell) = eps_dust2_star(:,iscatt,dir,icell) / kappa_ext
+              eps_dust2_star(:,iscatt,dir,icell,ieps) = eps_dust2_star(:,iscatt,dir,icell,ieps) / kappa_ext
 
               if (lsepar_pola) then
                  ! Transforming to P*I and 2*theta for new interpolation scheme in dust_source_fct()
-                 Q = eps_dust2_star(2,iscatt,dir,icell) ; U = eps_dust2_star(3,iscatt,dir,icell)
-                 eps_dust2_star(2,iscatt,dir,icell) = sqrt(Q**2 + U**2)
-                 eps_dust2_star(3,iscatt,dir,icell) = atan2(U,Q)
+                 Q = eps_dust2_star(2,iscatt,dir,icell,ieps) ; U = eps_dust2_star(3,iscatt,dir,icell,ieps)
+                 eps_dust2_star(2,iscatt,dir,icell,ieps) = sqrt(Q**2 + U**2)
+                 eps_dust2_star(3,iscatt,dir,icell,ieps) = atan2(U,Q)
               endif
            enddo ! iscatt
         enddo ! dir
      else
-        eps_dust2(:,:,:,icell) = 0.0_dp
-        eps_dust2_star(:,:,:,icell) = 0.0_dp
+        eps_dust2(:,:,:,icell,ieps) = 0.0_dp
+        eps_dust2_star(:,:,:,icell,ieps) = 0.0_dp
      endif
   enddo !icell
   !$omp end do
@@ -981,13 +1051,16 @@ subroutine calc_Isca_rt2(lambda,p_lambda,ibin)
 
                     ! Scattering angle --> no longer using cos_thet_ray_tracing since super-sampling
                     cos_scatt = u_ray_tracing * u + v_ray_tracing * v + w_ray_tracing * w
+                    ! exactly -1 or 1 when the direction is aligned (edge-on): with rounding, acos and
+                    ! sqrt(1-cos**2) gave NaN (ifort -fp-model fast=2), propagated by sum_sin
+                    cos_scatt = max(min(cos_scatt, 1.0), -1.0)
 
                     k = nint(acos(cos_scatt) * real(nang_scatt)/pi)
                     if (k > nang_scatt) k = nang_scatt
                     if (k < 0) k = 0
                     tab_k(i1,i2,theta_I,phi_I,iscatt,dir) = k
 
-                    sin_scatt = sqrt(1.0_dp - cos_scatt*cos_scatt)
+                    sin_scatt = sqrt(max(1.0_dp - cos_scatt*cos_scatt, 0.0_dp))
                     tab_sin_scatt_norm(i1,i2,theta_I,phi_I,iscatt,dir) = sin_scatt
 
                     sum_sin = sum_sin + sin_scatt
@@ -1010,6 +1083,7 @@ subroutine calc_Isca_rt2(lambda,p_lambda,ibin)
 
                  ! Scattering angle
                  cos_scatt = u_ray_tracing * u + v_ray_tracing * v + w_ray_tracing * w
+                 cos_scatt = max(min(cos_scatt, 1.0), -1.0)
 
                  k = nint(acos(cos_scatt) * real(nang_scatt)/pi)
                  if (k > nang_scatt) k = nang_scatt
@@ -1172,7 +1246,7 @@ subroutine calc_Isca_rt2_star(lambda,p_lambda,ibin)
 
   integer, intent(in) :: lambda, p_lambda, ibin
 
-  integer :: dir, iscatt, id
+  integer :: dir, iscatt, id, ieps
   real(kind=dp), dimension(4) :: Stokes, S, C, D
   real(kind=dp) :: x, y, z, u, v, w, factor, kappa_sca
 
@@ -1184,6 +1258,7 @@ subroutine calc_Isca_rt2_star(lambda,p_lambda,ibin)
 
   real(kind=dp), parameter :: prec = 0._dp
 
+  ieps = eps_slot
   if (lmono0) then ! image
      photon_energy = (E_stars(lambda) + E_disk(lambda)) * tab_lambda(lambda) * 1.0e-6  / &
           (real(n_photons_loop)*real(n_photons_image) *  AU_to_cm * pi)
@@ -1204,7 +1279,7 @@ subroutine calc_Isca_rt2_star(lambda,p_lambda,ibin)
   !$omp shared(n_cells,lambda,p_lambda,ibin,I_spec_star,nang_ray_tracing_star,cos_thet_ray_tracing_star) &
   !$omp shared(lvariable_dust,r_grid,z_grid,icell1,omega_ray_tracing_star,lsepar_pola) &
   !$omp shared(tab_s11_pos,tab_s12_o_s11_pos,tab_s22_o_s11_pos,tab_s33_o_s11_pos,tab_s34_o_s11_pos,tab_s44_o_s11_pos) &
-  !$omp shared(photon_energy,volume,tab_albedo_pos,kappa,kappa_factor,eps_dust2_star) &
+  !$omp shared(photon_energy,volume,tab_albedo_pos,kappa,kappa_factor,eps_dust2_star,ieps) &
   !$omp private(id,icell,p_icell,stokes,x,y,z,norm,u,v,w,dir,iscatt,cos_scatt,k,omega,cosw,sinw,RPO,ROP,S) &
   !$omp private(s11,s22,s12,s33,s34,s44,C,D,M,factor,kappa_sca)
   id = 1 ! sequential
@@ -1254,7 +1329,7 @@ subroutine calc_Isca_rt2_star(lambda,p_lambda,ibin)
         do iscatt = 1, nang_ray_tracing_star
 
            ! Scattering angle
-           cos_scatt = cos_thet_ray_tracing_star(iscatt,dir,id)
+           cos_scatt = max(min(cos_thet_ray_tracing_star(iscatt,dir,id), 1.0), -1.0)
 
            ! Dichotomie
 !!$      kmin=0 ; kmax=nang_scatt ; k=(kmin+kmax)/2
@@ -1342,10 +1417,10 @@ subroutine calc_Isca_rt2_star(lambda,p_lambda,ibin)
               S(1)=D(1)
               S(4)=D(4)
 
-              eps_dust2_star(:,iscatt,dir,icell) =  eps_dust2_star(:,iscatt,dir,icell) + S(:)
+              eps_dust2_star(:,iscatt,dir,icell,ieps) =  eps_dust2_star(:,iscatt,dir,icell,ieps) + S(:)
            else ! .not.lsepar_pola
               s11 = tab_s11_pos(k,p_icell,p_lambda)
-              eps_dust2_star(1,iscatt,dir,icell) =  eps_dust2_star(1,iscatt,dir,icell) + s11 * stokes(1)
+              eps_dust2_star(1,iscatt,dir,icell,ieps) =  eps_dust2_star(1,iscatt,dir,icell,ieps) + s11 * stokes(1)
            endif ! lsepar_pola
 
         enddo ! iscatt
@@ -1354,7 +1429,7 @@ subroutine calc_Isca_rt2_star(lambda,p_lambda,ibin)
      ! Normalisation
      factor = photon_energy / volume(icell)
      kappa_sca = kappa(p_icell,lambda) * kappa_factor(icell) * tab_albedo_pos(p_icell,lambda)
-     eps_dust2_star(:,:,:,icell) =  eps_dust2_star(:,:,:,icell) *  factor * kappa_sca
+     eps_dust2_star(:,:,:,icell,ieps) =  eps_dust2_star(:,:,:,icell,ieps) *  factor * kappa_sca
 
   enddo ! icell
   !$omp end do
@@ -1366,18 +1441,27 @@ end subroutine calc_Isca_rt2_star
 
 !***********************************************************
 
-function dust_source_fct(icell, x,y,z)
+function dust_source_fct(icell, x,y,z, islot)
   ! The photon direction is now fixed along the x-axis.
   ! The scattering angle depends only on the position x, y, z.
+  ! islot: slot of the source functions (default eps_slot); passed explicitly by the
+  ! molecular line ray tracing, which reads several slots from parallel threads.
 
   integer, intent(in) :: icell
   real(kind=dp), intent(in) :: x, y, z
+  integer, intent(in), optional :: islot
 
   real(kind=dp), dimension(N_type_flux) :: dust_source_fct, SF1, SF2, SF3, SF4
 
   real(kind=dp) :: phi_pos, frac, un_m_frac, xiscatt, frac_r, frac_z, r
   integer :: iscatt1, iscatt2, dir, psup, ri1, zj1, ri2, zj2
-  integer :: k, icell_tmp, ri, zj, phik
+  integer :: k, icell_tmp, ri, zj, phik, ieps
+
+  if (present(islot)) then
+     ieps = islot
+  else
+     ieps = eps_slot
+  endif
 
   SF1 = 0 ; SF2 = 0 ; SF3 = 0 ; SF4 = 0
 
@@ -1408,8 +1492,8 @@ function dust_source_fct(icell, x,y,z)
 !---     if (phi_k <=0) phi_k = 1
 !---     if (phi_k_p1 > n_az_rt) phi_k_p1=n_az_rt
 !---
-!---     dust_source_fct(:) = eps_dust1(:,ri,zj,phi_k_p1,psup) * frac + eps_dust1(:,ri,zj,phi_k,psup) * un_m_frac
-     dust_source_fct(:) = eps_dust1(k,psup,:,icell)  ! ??? ce n'est pas lineaire
+!---     dust_source_fct(:) = eps_dust1(:,ri,zj,phi_k_p1,psup,ieps) * frac + eps_dust1(:,ri,zj,phi_k,psup,ieps) * un_m_frac
+     dust_source_fct(:) = eps_dust1(k,psup,:,icell,ieps)  ! ??? ce n'est pas lineaire
 
   else ! Method 2 --> only 2D, so phik should be 1
      ri = cell_map_i(icell)
@@ -1498,55 +1582,55 @@ function dust_source_fct(icell, x,y,z)
 
      ! Source function of the cells
      icell_tmp = cell_map(ri1,zj1,phik)
-     SF1(1) = eps_dust2(1,iscatt2,dir,icell_tmp) * frac + eps_dust2(1,iscatt1,dir,icell_tmp) * un_m_frac
+     SF1(1) = eps_dust2(1,iscatt2,dir,icell_tmp,ieps) * frac + eps_dust2(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      if (lsepar_pola) then
-        SF1(2:3) = interpolate_Stokes_QU(eps_dust2(2:3,iscatt1,dir,icell_tmp), &
-             eps_dust2(2:3,iscatt2,dir,icell_tmp),un_m_frac)
+        SF1(2:3) = interpolate_Stokes_QU(eps_dust2(2:3,iscatt1,dir,icell_tmp,ieps), &
+             eps_dust2(2:3,iscatt2,dir,icell_tmp,ieps),un_m_frac)
         ! V does not depend on the reference frame: linear interpolation
-        SF1(4) = eps_dust2(4,iscatt2,dir,icell_tmp) * frac + eps_dust2(4,iscatt1,dir,icell_tmp) * un_m_frac
+        SF1(4) = eps_dust2(4,iscatt2,dir,icell_tmp,ieps) * frac + eps_dust2(4,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
      if (lsepar_contrib) then
-        SF1(n_Stokes+1:N_type_flux) = eps_dust2(n_Stokes+1:N_type_flux,iscatt2,dir,icell_tmp) * frac + &
-             eps_dust2(n_Stokes+1:N_type_flux,iscatt1,dir,icell_tmp) * un_m_frac
+        SF1(n_Stokes+1:N_type_flux) = eps_dust2(n_Stokes+1:N_type_flux,iscatt2,dir,icell_tmp,ieps) * frac + &
+             eps_dust2(n_Stokes+1:N_type_flux,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
 
      icell_tmp = cell_map(ri2,zj1,phik)
-     SF2(1) = eps_dust2(1,iscatt2,dir,icell_tmp) * frac + eps_dust2(1,iscatt1,dir,icell_tmp) * un_m_frac
+     SF2(1) = eps_dust2(1,iscatt2,dir,icell_tmp,ieps) * frac + eps_dust2(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      if (lsepar_pola) then
-        SF2(2:3) = interpolate_Stokes_QU(eps_dust2(2:3,iscatt1,dir,icell_tmp), &
-             eps_dust2(2:3,iscatt2,dir,icell_tmp),un_m_frac)
+        SF2(2:3) = interpolate_Stokes_QU(eps_dust2(2:3,iscatt1,dir,icell_tmp,ieps), &
+             eps_dust2(2:3,iscatt2,dir,icell_tmp,ieps),un_m_frac)
         ! V does not depend on the reference frame: linear interpolation
-        SF2(4) = eps_dust2(4,iscatt2,dir,icell_tmp) * frac + eps_dust2(4,iscatt1,dir,icell_tmp) * un_m_frac
+        SF2(4) = eps_dust2(4,iscatt2,dir,icell_tmp,ieps) * frac + eps_dust2(4,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
      if (lsepar_contrib) then
-        SF2(n_Stokes+1:N_type_flux) = eps_dust2(n_Stokes+1:N_type_flux,iscatt2,dir,icell_tmp) * frac + &
-             eps_dust2(n_Stokes+1:N_type_flux,iscatt1,dir,icell_tmp) * un_m_frac
+        SF2(n_Stokes+1:N_type_flux) = eps_dust2(n_Stokes+1:N_type_flux,iscatt2,dir,icell_tmp,ieps) * frac + &
+             eps_dust2(n_Stokes+1:N_type_flux,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
 
      icell_tmp = cell_map(ri1,zj2,phik)
-     SF3(1) = eps_dust2(1,iscatt2,dir,icell_tmp) * frac + eps_dust2(1,iscatt1,dir,icell_tmp) * un_m_frac
+     SF3(1) = eps_dust2(1,iscatt2,dir,icell_tmp,ieps) * frac + eps_dust2(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      if (lsepar_pola) then
-        SF3(2:3) = interpolate_Stokes_QU(eps_dust2(2:3,iscatt1,dir,icell_tmp), &
-             eps_dust2(2:3,iscatt2,dir,icell_tmp),un_m_frac)
+        SF3(2:3) = interpolate_Stokes_QU(eps_dust2(2:3,iscatt1,dir,icell_tmp,ieps), &
+             eps_dust2(2:3,iscatt2,dir,icell_tmp,ieps),un_m_frac)
         ! V does not depend on the reference frame: linear interpolation
-        SF3(4) = eps_dust2(4,iscatt2,dir,icell_tmp) * frac + eps_dust2(4,iscatt1,dir,icell_tmp) * un_m_frac
+        SF3(4) = eps_dust2(4,iscatt2,dir,icell_tmp,ieps) * frac + eps_dust2(4,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
      if (lsepar_contrib) then
-        SF3(n_Stokes+1:N_type_flux) = eps_dust2(n_Stokes+1:N_type_flux,iscatt2,dir,icell_tmp) * frac + &
-             eps_dust2(n_Stokes+1:N_type_flux,iscatt1,dir,icell_tmp) * un_m_frac
+        SF3(n_Stokes+1:N_type_flux) = eps_dust2(n_Stokes+1:N_type_flux,iscatt2,dir,icell_tmp,ieps) * frac + &
+             eps_dust2(n_Stokes+1:N_type_flux,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
 
      icell_tmp = cell_map(ri2,zj2,phik)
-     SF4(1) = eps_dust2(1,iscatt2,dir,icell_tmp) * frac + eps_dust2(1,iscatt1,dir,icell_tmp) * un_m_frac
+     SF4(1) = eps_dust2(1,iscatt2,dir,icell_tmp,ieps) * frac + eps_dust2(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      if (lsepar_pola) then
-        SF4(2:3) = interpolate_Stokes_QU(eps_dust2(2:3,iscatt1,dir,icell_tmp), &
-             eps_dust2(2:3,iscatt2,dir,icell_tmp),un_m_frac)
+        SF4(2:3) = interpolate_Stokes_QU(eps_dust2(2:3,iscatt1,dir,icell_tmp,ieps), &
+             eps_dust2(2:3,iscatt2,dir,icell_tmp,ieps),un_m_frac)
         ! V does not depend on the reference frame: linear interpolation
-        SF4(4) = eps_dust2(4,iscatt2,dir,icell_tmp) * frac + eps_dust2(4,iscatt1,dir,icell_tmp) * un_m_frac
+        SF4(4) = eps_dust2(4,iscatt2,dir,icell_tmp,ieps) * frac + eps_dust2(4,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
      if (lsepar_contrib) then
-        SF4(n_Stokes+1:N_type_flux) = eps_dust2(n_Stokes+1:N_type_flux,iscatt2,dir,icell_tmp) * frac + &
-             eps_dust2(n_Stokes+1:N_type_flux,iscatt1,dir,icell_tmp) * un_m_frac
+        SF4(n_Stokes+1:N_type_flux) = eps_dust2(n_Stokes+1:N_type_flux,iscatt2,dir,icell_tmp,ieps) * frac + &
+             eps_dust2(n_Stokes+1:N_type_flux,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
 
 
@@ -1569,63 +1653,63 @@ function dust_source_fct(icell, x,y,z)
 
 
      ! Fct source des cellules
-!     SF1(:) = SF1(:) + exp(log(eps_dust2_star(:,iscatt2,dir,ri1,zj1)) * frac + log(eps_dust2_star(:,iscatt1,dir,ri1,zj1)) * un_m_frac)
+!     SF1(:) = SF1(:) + exp(log(eps_dust2_star(:,iscatt2,dir,ri1,zj1,ieps)) * frac + log(eps_dust2_star(:,iscatt1,dir,ri1,zj1,ieps)) * un_m_frac)
      ! TODO : passer en log ameliore un peu la forme a longue distance mais cree des bug si 0. !!
 
      icell_tmp = cell_map(ri1,zj1,phik)
-     SF1(1) = SF1(1) + eps_dust2_star(1,iscatt2,dir,icell_tmp) * frac &
-          + eps_dust2_star(1,iscatt1,dir,icell_tmp) * un_m_frac
+     SF1(1) = SF1(1) + eps_dust2_star(1,iscatt2,dir,icell_tmp,ieps) * frac &
+          + eps_dust2_star(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
 
      if (lsepar_pola) then
-        SF1(2:3) = SF1(2:3) + interpolate_Stokes_QU(eps_dust2_star(2:3,iscatt1,dir,icell_tmp), &
-             eps_dust2_star(2:3,iscatt2,dir,icell_tmp),un_m_frac)
-        SF1(4) = SF1(4) + eps_dust2_star(4,iscatt2,dir,icell_tmp) * frac &
-             + eps_dust2_star(4,iscatt1,dir,icell_tmp) * un_m_frac
+        SF1(2:3) = SF1(2:3) + interpolate_Stokes_QU(eps_dust2_star(2:3,iscatt1,dir,icell_tmp,ieps), &
+             eps_dust2_star(2:3,iscatt2,dir,icell_tmp,ieps),un_m_frac)
+        SF1(4) = SF1(4) + eps_dust2_star(4,iscatt2,dir,icell_tmp,ieps) * frac &
+             + eps_dust2_star(4,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
 
      icell_tmp = cell_map(ri2,zj1,phik)
-     SF2(1) = SF2(1) + eps_dust2_star(1,iscatt2,dir,icell_tmp) * frac &
-          + eps_dust2_star(1,iscatt1,dir,icell_tmp) * un_m_frac
+     SF2(1) = SF2(1) + eps_dust2_star(1,iscatt2,dir,icell_tmp,ieps) * frac &
+          + eps_dust2_star(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      if (lsepar_pola) then
-        SF2(2:3) = SF2(2:3) + interpolate_Stokes_QU(eps_dust2_star(2:3,iscatt1,dir,icell_tmp), &
-             eps_dust2_star(2:3,iscatt2,dir,icell_tmp),un_m_frac)
-        SF2(4) = SF2(4) + eps_dust2_star(4,iscatt2,dir,icell_tmp) * frac &
-             + eps_dust2_star(4,iscatt1,dir,icell_tmp) * un_m_frac
+        SF2(2:3) = SF2(2:3) + interpolate_Stokes_QU(eps_dust2_star(2:3,iscatt1,dir,icell_tmp,ieps), &
+             eps_dust2_star(2:3,iscatt2,dir,icell_tmp,ieps),un_m_frac)
+        SF2(4) = SF2(4) + eps_dust2_star(4,iscatt2,dir,icell_tmp,ieps) * frac &
+             + eps_dust2_star(4,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
 
      icell_tmp = cell_map(ri1,zj2,phik)
-     SF3(1) = SF3(1) + eps_dust2_star(1,iscatt2,dir,icell_tmp) * frac &
-          + eps_dust2_star(1,iscatt1,dir,icell_tmp) * un_m_frac
+     SF3(1) = SF3(1) + eps_dust2_star(1,iscatt2,dir,icell_tmp,ieps) * frac &
+          + eps_dust2_star(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      if (lsepar_pola) then
-        SF3(2:3) = SF3(2:3) + interpolate_Stokes_QU(eps_dust2_star(2:3,iscatt1,dir,icell_tmp), &
-             eps_dust2_star(2:3,iscatt2,dir,icell_tmp),un_m_frac)
-        SF3(4) = SF3(4) + eps_dust2_star(4,iscatt2,dir,icell_tmp) * frac &
-             + eps_dust2_star(4,iscatt1,dir,icell_tmp) * un_m_frac
+        SF3(2:3) = SF3(2:3) + interpolate_Stokes_QU(eps_dust2_star(2:3,iscatt1,dir,icell_tmp,ieps), &
+             eps_dust2_star(2:3,iscatt2,dir,icell_tmp,ieps),un_m_frac)
+        SF3(4) = SF3(4) + eps_dust2_star(4,iscatt2,dir,icell_tmp,ieps) * frac &
+             + eps_dust2_star(4,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
 
      icell_tmp = cell_map(ri2,zj2,phik)
-     SF4(1) = SF4(1) + eps_dust2_star(1,iscatt2,dir,icell_tmp) * frac &
-          + eps_dust2_star(1,iscatt1,dir,icell_tmp) * un_m_frac
+     SF4(1) = SF4(1) + eps_dust2_star(1,iscatt2,dir,icell_tmp,ieps) * frac &
+          + eps_dust2_star(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      if (lsepar_pola) then
-        SF4(2:3) = SF4(2:3) + interpolate_Stokes_QU(eps_dust2_star(2:3,iscatt1,dir,icell_tmp), &
-             eps_dust2_star(2:3,iscatt2,dir,icell_tmp),un_m_frac)
-        SF4(4) = SF4(4) + eps_dust2_star(4,iscatt2,dir,icell_tmp) * frac &
-             + eps_dust2_star(4,iscatt1,dir,icell_tmp) * un_m_frac
+        SF4(2:3) = SF4(2:3) + interpolate_Stokes_QU(eps_dust2_star(2:3,iscatt1,dir,icell_tmp,ieps), &
+             eps_dust2_star(2:3,iscatt2,dir,icell_tmp,ieps),un_m_frac)
+        SF4(4) = SF4(4) + eps_dust2_star(4,iscatt2,dir,icell_tmp,ieps) * frac &
+             + eps_dust2_star(4,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
 
      if (lsepar_contrib) then
         icell_tmp = cell_map(ri1,zj1,phik)
-        SF1(n_Stokes+2) = SF1(n_Stokes+2) + eps_dust2_star(1,iscatt2,dir,icell_tmp) * frac &
-             + eps_dust2_star(1,iscatt1,dir,icell_tmp) * un_m_frac
+        SF1(n_Stokes+2) = SF1(n_Stokes+2) + eps_dust2_star(1,iscatt2,dir,icell_tmp,ieps) * frac &
+             + eps_dust2_star(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
         icell_tmp = cell_map(ri2,zj1,phik)
-        SF2(n_Stokes+2) = SF2(n_Stokes+2) + eps_dust2_star(1,iscatt2,dir,icell_tmp) * frac &
-             + eps_dust2_star(1,iscatt1,dir,icell_tmp) * un_m_frac
+        SF2(n_Stokes+2) = SF2(n_Stokes+2) + eps_dust2_star(1,iscatt2,dir,icell_tmp,ieps) * frac &
+             + eps_dust2_star(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
         icell_tmp = cell_map(ri1,zj2,phik)
-        SF3(n_Stokes+2) = SF3(n_Stokes+2) + eps_dust2_star(1,iscatt2,dir,icell_tmp) * frac &
-             + eps_dust2_star(1,iscatt1,dir,icell_tmp) * un_m_frac
+        SF3(n_Stokes+2) = SF3(n_Stokes+2) + eps_dust2_star(1,iscatt2,dir,icell_tmp,ieps) * frac &
+             + eps_dust2_star(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
         icell_tmp = cell_map(ri2,zj2,phik)
-        SF4(n_Stokes+2) = SF4(n_Stokes+2) + eps_dust2_star(1,iscatt2,dir,icell_tmp) * frac &
-             + eps_dust2_star(1,iscatt1,dir,icell_tmp) * un_m_frac
+        SF4(n_Stokes+2) = SF4(n_Stokes+2) + eps_dust2_star(1,iscatt2,dir,icell_tmp,ieps) * frac &
+             + eps_dust2_star(1,iscatt1,dir,icell_tmp,ieps) * un_m_frac
      endif
 
      frac_r = 1.0

@@ -278,6 +278,18 @@ Results are stored in ``average_grain_size.fits.gz`` in the data directory
 Options related to molecular emission
 -------------------------------------
 
+By default, the line maps include the continuum scattered by the dust at the wavelength of each
+ray-traced transition (stellar and dust thermal photons): one monochromatic Monte Carlo run per
+transition, with ``nbr_photons_image`` packets and the phase function of the dust model, as for a
+continuum image. The continuum opacity in the line ray tracing is then the extinction and the dust
+emissivity includes the scattered light, with ray-tracing method 2 in 2D with a single azimuth and
+method 1 otherwise (or with ``-rt1``). The non-LTE level populations still use the absorption-only
+continuum, and the line photons scattered by the dust are not included. The thermal emission and
+absorption of the continuum include all the grain types (LTE, non-LTE and out of equilibrium), in
+the line maps and in the non-LTE level populations.
+
+``-no_mol_dust_scatt``: no dust scattered continuum in the line maps (absorption-only continuum)
+
 ``-freeze-out <T>``: freeze-out molecules (abundance = 0) in regions below this temperature
 
 ``-freeze-out_depletion <relative depletion>``: between 0 and 1, depletion factor in the freeze-out region (default: 0)

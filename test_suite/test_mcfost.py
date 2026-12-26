@@ -469,6 +469,48 @@ def test_mol_nlte():
     assert np.all(np.isfinite(lines)) and lines.max() > 0
 
 
+@pytest.mark.parametrize("model_name", ["ref3.0", "ref4.1_multi"])
+def test_mol_dust_scattering(model_name):
+    # Dust scattered continuum in the line maps (default, -no_mol_dust_scatt to remove it):
+    # the continuum of the line cube must match the continuum image computed at the
+    # wavelength of each transition (same pixels and inclinations), in total flux
+    # outside the central pixels (the line maps only have the star there). Without the
+    # scattered light, the line continuum is off by up to 65 % (ref3.0, albedo ~0.9 at mm).
+    # ref4.1_multi has nLTE and nRE grains: their thermal emission and absorption must
+    # be in the line continuum too.
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = model_name+"_mol_dust_scattering"
+    clean_results(root_dir)
+    for d in ["scatt", "no_scatt"]:
+        os.makedirs(root_dir+"/"+d+"/data_th")
+        for f in glob.glob("test_data/"+model_name+"/data_th/Temperature*.fits.gz"):
+            shutil.copy(f, root_dir+"/"+d+"/data_th")
+    para = "test_data/"+model_name+"/"+model_name+".para"
+    run_mcfost(para, root_dir+"/scatt", "-mol -no_T", timeout=600)
+    run_mcfost(para, root_dir+"/no_scatt", "-mol -no_T -no_mol_dust_scatt", timeout=600)
+
+    lines_file = output_file(root_dir+"/scatt/data_CO/lines.fits.gz")
+    freq = fits.getdata(lines_file, 3)
+    cont = fits.getdata(lines_file, 1)[0] # (inclination, transition, y, x)
+    cont_ns = fits.getdata(output_file(root_dir+"/no_scatt/data_CO/lines.fits.gz"), 1)[0]
+    ny, nx = cont.shape[-2:]
+    mask = np.ones((ny, nx), bool)
+    mask[ny//2-2:ny//2+3, nx//2-2:nx//2+3] = False
+
+    max_dev_ns = 0.0
+    for it, nu in enumerate(freq):
+        wl = "{:.6f}".format(2.99792458e8 / nu * 1e6)
+        run_mcfost(para, root_dir+"/scatt", "-img "+wl, timeout=600)
+        image = fits.getdata(output_file(root_dir+"/scatt/data_"+wl+"/RT.fits.gz"))[0,0] # (inclination, y, x)
+        for i in range(image.shape[0]):
+            ref = image[i][mask].sum()
+            ratio = cont[i,it][mask].sum() / ref
+            assert abs(ratio - 1) < 0.02, f"transition {it}, inclination {i}: line / image continuum = {ratio:.4f}"
+            max_dev_ns = max(max_dev_ns, abs(cont_ns[i,it][mask].sum() / ref - 1))
+    assert max_dev_ns > 0.1, f"no scattered light: maximum deviation {max_dev_ns:.3f}"
+
+
 def test_seed_image():
     # With -seed, results are written in root_dir/seed=<n>: an image run with the same
     # seed must read the temperature computed there (J5: Tfile ignored seed_dir)

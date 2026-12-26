@@ -1,6 +1,6 @@
 module mol_transfer
 
-  use timing, only : timer_start, timer_stop, t_mol_output
+  use timing, only : timer_start, timer_stop, t_mol_output, t_mol_scatt
   use parameters
   use naleat
   use utils
@@ -14,8 +14,13 @@ module mol_transfer
   use scattering
   use optical_depth
   use ProDiMo, only: read_ProDiMo2mcfost
-  use dust_ray_tracing, only: init_directions_ray_tracing
-  use dust_transfer, only : compute_stars_map
+  use dust_ray_tracing, only: init_directions_ray_tracing, alloc_scattering_ray_tracing, dealloc_scattering_ray_tracing, &
+       init_dust_source_fct1, init_dust_source_fct2, RT2d_to_RT1d, n_eps, eps_slot, lmol_scatt_active, i_mol_scatt, &
+       xI_scatt, I_spec, I_spec_star, J_th, n_phot_envoyes, ibin_mol_scatt, iaz_mol_scatt
+  use dust_transfer, only : compute_stars_map, mc_photon_loop
+  use thermal_emission, only : repartition_energie, allocate_thermal_energy, define_proba_weight_emission, &
+       frac_E_stars, frac_E_disk, E_totale, prob_E_cell
+  use temperature, only : E_disk, tab_Temp, init_tab_Temp
   use stars
   use grid
   use mem
@@ -28,6 +33,9 @@ module mol_transfer
   ! order after the parallel loop (no race, independent of the number of threads)
   real(kind=dp), dimension(:,:,:), allocatable, private :: spectrum_ring
   real(kind=dp), dimension(:,:), allocatable, private :: continu_ring
+
+  ! Phase-function method of the dust model, before init_dust_mol switches to HG
+  integer, private :: aniso_method_dust = 2
 
   contains
 
@@ -42,6 +50,8 @@ subroutine mol_line_transfer()
 !   Default case for molecules and dust
 !   optical_length_tot => dust_and_mol_optical_length_tot
 
+
+  aniso_method_dust = aniso_method ! init_dust_mol overwrites it
 
   ! Free memory
   call deallocate_em_th_mol()
@@ -119,11 +129,18 @@ subroutine mol_line_transfer()
 
      ! Create molecular emission map via ray-tracing
      if (mol(imol)%lline) then
+        ! Dust scattered continuum at the ray-traced transitions (ray tracing only,
+        ! after the NLTE populations which keep the absorption-only continuum)
+        call timer_start(t_mol_scatt)
+        call mol_dust_scattering(imol)
+        call timer_stop(t_mol_scatt)
+
         ! Surface maps: one slot per thread, summed when written. Reset once per molecule:
         ! each (pixel, inclination, azimuth) is then set by a single thread
         if (ltau_surface .or. lflux_fraction_surface) tau_surface_map = 0.0
         do ibin=1,RT_n_incl
            do iaz=1,RT_n_az
+              ibin_mol_scatt = ibin ; iaz_mol_scatt = iaz ! direction of the scattered continuum
               call emission_line_map(imol,ibin,iaz)
               if (ltau_surface) call emission_line_tau_surface_map(imol,tau_surface, ibin,iaz)
               if (lflux_fraction_surface) call  emission_line_energy_fraction_surface_map(imol,flux_fraction, ibin,iaz)
@@ -139,6 +156,7 @@ subroutine mol_line_transfer()
      endif ! lline
 
      call dealloc_emission_mol()
+     call free_mol_dust_scattering()
 
   enddo ! imol
 
@@ -882,6 +900,156 @@ end subroutine intensite_pixel_mol
 
 !***********************************************************
 
+subroutine mol_dust_scattering(imol)
+  ! Dust scattered continuum at the ray-traced transitions of molecule imol: one
+  ! monochromatic MC run per transition (stellar and dust thermal photons, as for a
+  ! continuum image), then the RT1 or RT2 scattering source functions are built for
+  ! every map direction and stored in one slot per (direction, transition).
+  ! The line ray tracing adds kappa_ext * S_sca to the continuum emissivity.
+  ! Level populations (NLTE) still use the absorption-only continuum.
+
+  use mem, only : realloc_ray_tracing_scattering_matrix, alloc_phase_function_mol, dealloc_phase_function_mol
+
+  integer, intent(in) :: imol
+
+  integer :: i, iTrans, nTr, ibin, iaz, alloc_status, aniso_method_save
+  logical :: lmono0_save, lxJ_abs_save, lmethod_aniso1_save
+
+  lmol_scatt_active = .false.
+  if (.not.(lmol_dust_scatt .and. ldust_mol .and. mol(imol)%lline)) return
+  if (lbenchmark_water3 .or. lno_scattering) return
+  nTr = mol(imol)%nTrans_raytracing
+  if (nTr < 1) return
+
+  ! Ray-tracing method: RT2 (faster) in 2D with a single azimuth, RT1 otherwise
+  ! (dust_source_fct assumes the RT2 observer is at the first azimuth)
+  lscatt_ray_tracing1 = l3D .or. lforce_rt1 .or. (RT_n_az > 1)
+  lscatt_ray_tracing2 = .not.lscatt_ray_tracing1
+  if (lscatt_ray_tracing1) then
+     write(*,*) "Scattered continuum in the lines: ray-tracing method 1"
+  else
+     write(*,*) "Scattered continuum in the lines: ray-tracing method 2"
+  endif
+
+  ! Intensity only
+  lsepar_pola = .false. ; lsepar_contrib = .false.
+  n_Stokes = 1 ; N_type_flux = 1
+
+  ! Source functions: one slot per direction and ray-traced transition
+  if (lscatt_ray_tracing1) then
+     n_eps = RT_n_incl * RT_n_az * nTr
+  else
+     n_eps = RT_n_incl * nTr
+  endif
+  call dealloc_scattering_ray_tracing()
+  call alloc_scattering_ray_tracing()
+
+  if (allocated(J_th)) deallocate(J_th)
+  if (allocated(i_mol_scatt)) deallocate(i_mol_scatt)
+  allocate(J_th(n_cells), i_mol_scatt(nTrans_tot), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error J_th (mol)')
+  J_th = 0.0_dp ! thermal emission is in emissivite_dust: the slots only hold scattered light
+  i_mol_scatt = 0
+  do i=1, nTr
+     i_mol_scatt(mol(imol)%index_trans_ray_tracing(i)) = i
+  enddo
+
+  ! Emission tables at the line wavelengths
+  if (allocated(n_phot_envoyes)) deallocate(n_phot_envoyes)
+  allocate(n_phot_envoyes(n_lambda,nb_proc), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error n_phot_envoyes (mol)')
+  n_phot_envoyes = 0.0_dp
+  if (allocated(E_disk)) deallocate(E_disk)
+  if (allocated(frac_E_stars)) deallocate(frac_E_stars, frac_E_disk, E_totale)
+  if (allocated(prob_E_cell)) deallocate(prob_E_cell)
+  call allocate_thermal_energy(n_cells)
+  if (lnRE .and. .not.allocated(tab_Temp)) then
+     allocate(tab_Temp(n_T), stat=alloc_status)
+     if (alloc_status > 0) call error('Allocation error tab_Temp (mol)')
+     call init_tab_Temp()
+  endif
+
+  ! Single-wavelength scattering tables (method 2) with the phase function of the dust model
+  aniso_method_save = aniso_method ; lmethod_aniso1_save = lmethod_aniso1
+  aniso_method = aniso_method_dust ; lmethod_aniso1 = (aniso_method == 1)
+  call realloc_ray_tracing_scattering_matrix()
+  if (lmethod_aniso1) call alloc_phase_function_mol()
+
+  ! Monochromatic image mode: fixed number of packets, forced scattering
+  lmono0_save = lmono0 ; lxJ_abs_save = lxJ_abs
+  lmono0 = .true. ; lmono = .true. ; letape_th = .false. ; lxJ_abs = .false.
+  E_paquet = 1.0_dp
+
+  do i=1, nTr
+     iTrans = mol(imol)%index_trans_ray_tracing(i)
+     write(*,*) "Scattered continuum at", real(tab_lambda(iTrans)), "microns"
+
+     if (lmethod_aniso1) call prop_grains(iTrans) ! per-grain Mueller matrices
+     call calc_local_scattering_matrices(iTrans)
+
+     if (lspherical.or.l3D) then
+        call no_dark_zone()
+     else
+        if (lcylindrical) call define_dark_zone(iTrans,1,tau_dark_zone_obs,.false.)
+     endif
+     if (lweight_emission) call define_proba_weight_emission(iTrans)
+     call repartition_energie(iTrans)
+
+     if (lscatt_ray_tracing1) then
+        xI_scatt = 0.0_dp
+     else
+        I_spec = 0.0_dp ; I_spec_star = 0.0_dp
+     endif
+     n_phot_envoyes = 0.0_dp
+     call mc_photon_loop(iTrans, n_photons_image, 1.0e30, 1, .false., lno_capteur=.true.)
+
+     do ibin=1, RT_n_incl
+        if (lscatt_ray_tracing1) then
+           do iaz=1, RT_n_az
+              eps_slot = RT2d_to_RT1d(ibin,iaz) + RT_n_incl*RT_n_az*(i-1)
+              call init_dust_source_fct1(iTrans,ibin,iaz)
+           enddo
+        else
+           eps_slot = ibin + RT_n_incl*(i-1)
+           call init_dust_source_fct2(iTrans,1,ibin)
+        endif
+     enddo
+  enddo
+  eps_slot = 1
+
+  lmono0 = lmono0_save ; lxJ_abs = lxJ_abs_save
+  aniso_method = aniso_method_save ; lmethod_aniso1 = lmethod_aniso1_save
+  call dealloc_phase_function_mol()
+
+  ! Only the source functions are kept for the line ray tracing
+  if (allocated(xI_scatt)) deallocate(xI_scatt)
+  if (allocated(I_spec)) deallocate(I_spec)
+  if (allocated(I_spec_star)) deallocate(I_spec_star)
+
+  lmol_scatt_active = .true.
+
+  return
+
+end subroutine mol_dust_scattering
+
+!***********************************************************
+
+subroutine free_mol_dust_scattering()
+
+  use mem, only : clean_mem_dust_mol
+
+  call clean_mem_dust_mol() ! grain properties kept by init_dust_mol
+  if (allocated(i_mol_scatt)) deallocate(i_mol_scatt)
+  if (lmol_scatt_active) call dealloc_scattering_ray_tracing()
+  lmol_scatt_active = .false.
+  n_eps = 1 ; eps_slot = 1
+
+  return
+
+end subroutine free_mol_dust_scattering
+
+!***********************************************************
+
 subroutine init_dust_mol(imol)
   ! computes the opacities and emissivities of the cells
   ! at the wavelengths of the molecular lines
@@ -1006,10 +1174,12 @@ subroutine init_dust_mol(imol)
            !-- endif
 
            T = Tdust(icell)
-           ! On ne fait que du scattering isotropique dans les raies pour le moment ...
-           emissivite_dust(icell,iTrans) = kappa_abs_LTE(p_icell,iTrans) * kappa_factor(icell) * Bnu(freq,T) ! + kappa_sca(iTrans,ri,zj,phik) * Jnu
+           emissivite_dust(icell,iTrans) = kappa_abs_LTE(p_icell,iTrans) * kappa_factor(icell) * Bnu(freq,T)
         enddo ! icell
      enddo ! itrans
+
+     ! Thermal emission of the nLTE and nRE grains (as calc_Jth for the continuum images)
+     if (.not.lonly_LTE) call emissivity_non_LTE_grains(iTrans_min,iTrans_max)
 
   else ! .not.ldust_mol
      kappa = 0.0
@@ -1017,11 +1187,81 @@ subroutine init_dust_mol(imol)
   endif
 
   ! Deallocation les tableaux dont on a pas besoin pour la suite
-  call clean_mem_dust_mol()
+  ! (kept for the scattered continuum of the lines: freed by free_mol_dust_scattering)
+  if (.not.(lmol_dust_scatt .and. ldust_mol)) call clean_mem_dust_mol()
 
   return
 
 end subroutine init_dust_mol
+
+!***********************************************************
+
+subroutine emissivity_non_LTE_grains(iTrans_min,iTrans_max)
+  ! Adds the thermal emission of the nLTE (one temperature per grain size) and nRE
+  ! (temperature probability distribution) grains to emissivite_dust [W m^-3 Hz^-1 sr^-1 x AU/m]
+
+  use temperature, only : Tdust_1grain, Tdust_1grain_nRE, Proba_Tdust, l_RE, init_tab_Temp
+
+  integer, intent(in) :: iTrans_min, iTrans_max
+
+  integer :: iTrans, icell, l, p_l, T, alloc_status
+  real(kind=dp) :: freq, emis
+  real(kind=dp), dimension(:), allocatable :: B_T
+
+  if (lnRE) then
+     if (.not.allocated(tab_Temp)) then
+        allocate(tab_Temp(n_T), stat=alloc_status)
+        if (alloc_status > 0) call error('Allocation error tab_Temp (mol)')
+     endif
+     call init_tab_Temp()
+     allocate(B_T(n_T))
+  endif
+
+  do iTrans=iTrans_min,iTrans_max
+     freq = Transfreq(iTrans)
+
+     if (lnRE) then
+        do T=1,n_T
+           B_T(T) = Bnu(freq,tab_Temp(T))
+        enddo
+     endif
+
+     !$omp parallel do default(none) &
+     !$omp shared(n_cells,iTrans,freq,lRE_nLTE,lnRE,grain_RE_nLTE_start,grain_RE_nLTE_end,grain_nRE_start,grain_nRE_end) &
+     !$omp shared(grain,lvariable_dust,Tdust_1grain,Tdust_1grain_nRE,Proba_Tdust,l_RE,n_T,B_T) &
+     !$omp shared(C_abs_norm,dust_density_o_n_grains,n_grains,emissivite_dust) &
+     !$omp private(icell,l,p_l,T,emis) schedule(dynamic,100)
+     do icell=1,n_cells
+        emis = 0.0_dp
+        if (lRE_nLTE) then
+           do l=grain_RE_nLTE_start,grain_RE_nLTE_end
+              p_l = merge(l, grain(l)%zone, lvariable_dust)
+              emis = emis + C_abs_norm(l,iTrans) * dust_density_o_n_grains(p_l,icell) * n_grains(l) * &
+                   Bnu(freq,Tdust_1grain(l,icell))
+           enddo
+        endif
+        if (lnRE) then
+           do l=grain_nRE_start,grain_nRE_end
+              p_l = merge(l, grain(l)%zone, lvariable_dust)
+              if (l_RE(l,icell)) then ! the grain has a temperature
+                 emis = emis + C_abs_norm(l,iTrans) * dust_density_o_n_grains(p_l,icell) * n_grains(l) * &
+                      Bnu(freq,Tdust_1grain_nRE(l,icell))
+              else ! temperature probability distribution
+                 emis = emis + C_abs_norm(l,iTrans) * dust_density_o_n_grains(p_l,icell) * n_grains(l) * &
+                      sum(B_T(:) * Proba_Tdust(:,l,icell))
+              endif
+           enddo
+        endif
+        emissivite_dust(icell,iTrans) = emissivite_dust(icell,iTrans) + emis
+     enddo
+     !$omp end parallel do
+  enddo
+
+  if (lnRE) deallocate(B_T)
+
+  return
+
+end subroutine emissivity_non_LTE_grains
 
 !***********************************************************
 

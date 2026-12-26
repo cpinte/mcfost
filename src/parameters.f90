@@ -134,6 +134,8 @@ module parameters
   logical :: lregular_theta
   real :: theta_max, theta_mask_max
 
+  logical :: lmol_dust_scatt ! scattered continuum in the line ray tracing (default)
+  logical :: lforce_rt1 ! -rt1 given: ray-tracing method 1 also for the line scattered continuum
   logical :: letape_th, limg, lorigine, laggregate, lFresnel, lFresnel_per_size, l3D, lwarp, lcavity, ltilt, lwall
   logical :: lopacite_only, lseed, ldust_prop, ldisk_struct, lwrite_velocity, loptical_depth_to_cell, ltau_map, lreemission_stats
   logical :: lapprox_diffusion, lcylindrical, lspherical, llinear_rgrid, lVoronoi, is_there_disk, lno_backup
