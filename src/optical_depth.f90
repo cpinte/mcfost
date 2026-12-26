@@ -647,7 +647,7 @@ subroutine physical_length_mol(imol,iTrans,icell_in,x,y,z,u,v,w, ispeed, tab_spe
 
   real(kind=dp) :: x0, y0, z0, x1, y1, z1, l, l_contrib, l_void_before, ltot
   real(kind=dp), dimension(ispeed(1):ispeed(2)) :: P, tau_mol, dtau_mol, opacity
-  real(kind=dp) :: tau_max, tau_previous, facteur_tau, kappa_cont, emis_cont
+  real(kind=dp) :: tau_max, tau_previous, facteur_tau, kappa_cont
 
   integer :: iTrans, n_cell, next_cell, previous_cell, iv
   integer, target :: icell
@@ -707,7 +707,7 @@ subroutine physical_length_mol(imol,iTrans,icell_in,x,y,z,u,v,w, ispeed, tab_spe
 
         !do i=1,nTrans
         !iTrans = tab_Trans(i) ! selecting the proper transition for ray-tracing
-        call mol_dust_continuum(icell,p_icell,iTrans,x0,y0,z0,x1,y1,z1,kappa_cont,emis_cont)
+        call mol_dust_continuum(icell,p_icell,iTrans,x0,y0,z0,x1,y1,z1,kappa_cont)
         opacity(:) = kappa_mol_o_freq(icell,iTrans) * P(:) * facteur_tau + kappa_cont
 
         ! Optical depth
@@ -1703,10 +1703,12 @@ subroutine mol_dust_continuum(icell,p_icell,iTrans,x0,y0,z0,x1,y1,z1,kappa_cont,
   ! source function of the map direction at the middle of the segment, as in integ_ray_dust.
   ! Otherwise (and for the NLTE populations): absorption and thermal emission only.
   ! Units of emissivite_dust: the ray-tracing source functions are nu*I_nu, hence 1/nu.
+  ! emis_cont is optional: the source function is not interpolated when only the opacity is needed.
 
   integer, intent(in) :: icell, p_icell, iTrans
   real(kind=dp), intent(in) :: x0,y0,z0, x1,y1,z1
-  real(kind=dp), intent(out) :: kappa_cont, emis_cont
+  real(kind=dp), intent(out) :: kappa_cont
+  real(kind=dp), intent(out), optional :: emis_cont
 
   real(kind=dp), dimension(N_type_flux) :: S
   integer :: islot
@@ -1714,11 +1716,13 @@ subroutine mol_dust_continuum(icell,p_icell,iTrans,x0,y0,z0,x1,y1,z1,kappa_cont,
   islot = mol_scatt_slot(ibin_mol_scatt, iaz_mol_scatt, iTrans)
   if (islot > 0) then
      kappa_cont = kappa(p_icell,iTrans) * kappa_factor(icell)
-     S = dust_source_fct(icell, 0.5_dp*(x0+x1), 0.5_dp*(y0+y1), 0.5_dp*(z0+z1), islot)
-     emis_cont = emissivite_dust(icell,iTrans) + kappa_cont * S(1) / Transfreq(iTrans)
+     if (present(emis_cont)) then
+        S = dust_source_fct(icell, 0.5_dp*(x0+x1), 0.5_dp*(y0+y1), 0.5_dp*(z0+z1), islot)
+        emis_cont = emissivite_dust(icell,iTrans) + kappa_cont * S(1) / Transfreq(iTrans)
+     endif
   else
      kappa_cont = kappa_abs_cont(p_icell,iTrans) * kappa_factor(icell)
-     emis_cont = emissivite_dust(icell,iTrans)
+     if (present(emis_cont)) emis_cont = emissivite_dust(icell,iTrans)
   endif
 
   return

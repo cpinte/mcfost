@@ -20,7 +20,7 @@ module mol_transfer
   use dust_transfer, only : compute_stars_map, mc_photon_loop
   use thermal_emission, only : repartition_energie, allocate_thermal_energy, define_proba_weight_emission, &
        frac_E_stars, frac_E_disk, E_totale, prob_E_cell
-  use temperature, only : E_disk, tab_Temp
+  use temperature, only : E_disk, tab_Temp, init_tab_Temp
   use stars
   use grid
   use mem
@@ -966,7 +966,7 @@ subroutine mol_dust_scattering(imol)
   if (lnRE .and. .not.allocated(tab_Temp)) then
      allocate(tab_Temp(n_T), stat=alloc_status)
      if (alloc_status > 0) call error('Allocation error tab_Temp (mol)')
-     tab_Temp = 0.0
+     call init_tab_Temp()
   endif
 
   ! Single-wavelength scattering tables (method 2) with the phase function of the dust model

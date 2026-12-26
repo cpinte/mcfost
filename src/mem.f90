@@ -547,6 +547,7 @@ subroutine realloc_dust_atom()
      kappa_abs_nLTE = 0.0
   endif
 
+  if (allocated(tab_albedo_pos)) deallocate(tab_albedo_pos)
   allocate(tab_albedo_pos(p_n_cells,n_lambda),stat=alloc_status)
   if (alloc_status > 0) call error('Allocation error tab_albedo_pos (realloc atom)')
   tab_albedo_pos = 0
