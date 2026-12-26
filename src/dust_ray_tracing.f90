@@ -497,12 +497,13 @@ subroutine angles_scatt_rt1(id,u,v,w)
   do ibin=1,RT_n_incl
      do iaz=1, RT_n_az
         cos_scatt = tab_u_rt(ibin,iaz) * u +  tab_v_rt(ibin,iaz) * v + tab_w_rt(ibin) * w
+        cos_scatt = max(min(cos_scatt, 1.0), -1.0) ! rounding: acos and sqrt(1-cos**2) give NaN beyond 1
 
         k = nint(acos(cos_scatt) * real(nang_scatt)/pi) ! TODO : + 1 pour test
         if (k > nang_scatt) k = nang_scatt
         if (k < 1) k = 1
         itheta_rt1(ibin,iaz,id) = k
-        sin_scatt_rt1(ibin,iaz,id) = sqrt(1.0 - cos_scatt**2)
+        sin_scatt_rt1(ibin,iaz,id) = sqrt(max(1.0 - cos_scatt**2, 0.0))
 
         if (lsepar_pola) then
            ! Scattering from the packet direction to the observer direction
@@ -1050,13 +1051,16 @@ subroutine calc_Isca_rt2(lambda,p_lambda,ibin)
 
                     ! Scattering angle --> no longer using cos_thet_ray_tracing since super-sampling
                     cos_scatt = u_ray_tracing * u + v_ray_tracing * v + w_ray_tracing * w
+                    ! exactly -1 or 1 when the direction is aligned (edge-on): with rounding, acos and
+                    ! sqrt(1-cos**2) gave NaN (ifort -fp-model fast=2), propagated by sum_sin
+                    cos_scatt = max(min(cos_scatt, 1.0), -1.0)
 
                     k = nint(acos(cos_scatt) * real(nang_scatt)/pi)
                     if (k > nang_scatt) k = nang_scatt
                     if (k < 0) k = 0
                     tab_k(i1,i2,theta_I,phi_I,iscatt,dir) = k
 
-                    sin_scatt = sqrt(1.0_dp - cos_scatt*cos_scatt)
+                    sin_scatt = sqrt(max(1.0_dp - cos_scatt*cos_scatt, 0.0_dp))
                     tab_sin_scatt_norm(i1,i2,theta_I,phi_I,iscatt,dir) = sin_scatt
 
                     sum_sin = sum_sin + sin_scatt
@@ -1079,6 +1083,7 @@ subroutine calc_Isca_rt2(lambda,p_lambda,ibin)
 
                  ! Scattering angle
                  cos_scatt = u_ray_tracing * u + v_ray_tracing * v + w_ray_tracing * w
+                 cos_scatt = max(min(cos_scatt, 1.0), -1.0)
 
                  k = nint(acos(cos_scatt) * real(nang_scatt)/pi)
                  if (k > nang_scatt) k = nang_scatt
@@ -1324,7 +1329,7 @@ subroutine calc_Isca_rt2_star(lambda,p_lambda,ibin)
         do iscatt = 1, nang_ray_tracing_star
 
            ! Scattering angle
-           cos_scatt = cos_thet_ray_tracing_star(iscatt,dir,id)
+           cos_scatt = max(min(cos_thet_ray_tracing_star(iscatt,dir,id), 1.0), -1.0)
 
            ! Dichotomie
 !!$      kmin=0 ; kmax=nang_scatt ; k=(kmin+kmax)/2
