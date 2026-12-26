@@ -184,6 +184,8 @@ subroutine alloc_scattering_ray_tracing()
      if (alloc_status > 0) call error('Allocation error I_scatt')
      I_scatt = 0.0_dp
 
+     mem_size = 1.0 * n_az_rt * n_theta_rt * N_type_flux * n_cells * n_eps * 8 / 1024.**3
+     if (mem_size > 0.5) write(*,*) "Trying to allocate", mem_size, "GB for the scattering source functions"
      allocate(eps_dust1(n_az_rt,n_theta_rt,N_type_flux,n_cells,n_eps), stat=alloc_status)
      if (alloc_status > 0) call error('Allocation error eps_dust1')
      eps_dust1 =0._dp
@@ -200,6 +202,8 @@ subroutine alloc_scattering_ray_tracing()
      if (alloc_status > 0) call error('Allocation error I_spec_star')
      I_spec_star = 0.0_dp
 
+     mem_size = (1.0 * N_type_flux * nang_ray_tracing + n_Stokes * nang_ray_tracing_star) * 2 * n_cells * n_eps * 4 / 1024.**3
+     if (mem_size > 0.5) write(*,*) "Trying to allocate", mem_size, "GB for the scattering source functions"
      allocate(eps_dust2(N_type_flux,nang_ray_tracing,0:1,n_cells,n_eps), &
           I_sca2(N_type_flux,nang_ray_tracing,0:1,n_cells), stat=alloc_status)
      if (alloc_status > 0) call error('Allocation error eps_dust2')

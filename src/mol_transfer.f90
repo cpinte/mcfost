@@ -1040,7 +1040,15 @@ subroutine free_mol_dust_scattering()
 
   call clean_mem_dust_mol() ! grain properties kept by init_dust_mol
   if (allocated(i_mol_scatt)) deallocate(i_mol_scatt)
-  if (lmol_scatt_active) call dealloc_scattering_ray_tracing()
+  if (lmol_scatt_active) then
+     call dealloc_scattering_ray_tracing()
+     ! Emission tables of the MC pass (reallocated for the next molecule)
+     if (allocated(J_th)) deallocate(J_th)
+     if (allocated(n_phot_envoyes)) deallocate(n_phot_envoyes)
+     if (allocated(E_disk)) deallocate(E_disk)
+     if (allocated(frac_E_stars)) deallocate(frac_E_stars, frac_E_disk, E_totale)
+     if (allocated(prob_E_cell)) deallocate(prob_E_cell)
+  endif
   lmol_scatt_active = .false.
   n_eps = 1 ; eps_slot = 1
 

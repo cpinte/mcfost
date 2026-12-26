@@ -886,6 +886,7 @@ subroutine initialisation_mcfost()
         lscatt_ray_tracing=.true.
         lscatt_ray_tracing1=.false.
         lscatt_ray_tracing2=.false.
+        lforce_rt1=.false.
         if (.not.lmc) loutput_mc=.false.
      case("-rt1")
         i_arg = i_arg + 1
@@ -913,12 +914,14 @@ subroutine initialisation_mcfost()
         lscatt_ray_tracing=.true.
         lscatt_ray_tracing1=.false.
         lscatt_ray_tracing2=.true.
+        lforce_rt1=.false.
         if (.not.lmc) loutput_mc=.false.
      case("-no-rt")
         i_arg = i_arg + 1
         lscatt_ray_tracing=.false.
         lscatt_ray_tracing1=.false.
         lscatt_ray_tracing2=.false.
+        lforce_rt1=.false.
         loutput_mc=.true.
      case("-mc")
         i_arg = i_arg + 1
