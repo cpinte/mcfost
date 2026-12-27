@@ -44,7 +44,8 @@ contains
 
     character(len=*), intent(in) :: filename
 
-    real(kind=dp), dimension(:,:), allocatable :: vP2, vsg2, n2d, P2d, Phi
+    real(kind=dp), dimension(:,:), allocatable :: vP2, vsg2, n2d, P2d, lnP, Phi
+    logical, dimension(:,:), allocatable :: okP
     real(kind=dp), dimension(:,:,:), allocatable :: Pz
     real, dimension(:,:,:), allocatable :: out
     integer :: i, j, k, icell, iz, nzones_P, n_neg, alloc_status
@@ -108,32 +109,37 @@ contains
        Pz = Pz / n_az
 
        ! (R/n) dP/dR = (R/n) sum_k P_k dln(P_k)/dR, zone by zone (one-sided at the zone edges)
+       allocate(lnP(n_rad,jmin:nz), okP(n_rad,jmin:nz))
        do iz=1, nzones_P
           P2d(:,:) = Pz(:,:,iz)
+          okP = (P2d > 0.0_dp)
+          lnP = 0.0_dp
+          where (okP) lnP = log(P2d)
           do i=1, n_rad
              do j=jmin, nz
                 if (j==0) cycle
-                if ((P2d(i,j) > 0.0_dp) .and. (n2d(i,j) > 0.0_dp)) then
-                   g = grad_R(P2d, i, j, .true.)
+                if (okP(i,j) .and. (n2d(i,j) > 0.0_dp)) then
+                   g = grad_R(lnP, okP, i, j)
                    vP2(i,j) = vP2(i,j) + R2d(i,j) * P2d(i,j) * g / n2d(i,j)
                 endif
              enddo
           enddo
        enddo
-       deallocate(Pz, P2d)
+       deallocate(Pz, P2d, lnP, okP)
     endif
 
     !--- Self-gravity
     if (lself_gravity) then
-       allocate(Phi(n_rad,jmin:nz))
+       allocate(Phi(n_rad,jmin:nz), okP(n_rad,jmin:nz))
        call disc_potential(Phi)
+       okP = .true.
        do i=1, n_rad
           do j=jmin, nz
              if (j==0) cycle
-             vsg2(i,j) = R2d(i,j) * grad_R(Phi, i, j, .false.)
+             vsg2(i,j) = R2d(i,j) * grad_R(Phi, okP, i, j)
           enddo
        enddo
-       deallocate(Phi)
+       deallocate(Phi, okP)
     endif
 
     !--- Total
@@ -180,113 +186,74 @@ contains
 
   !***********************************************************
 
-  real(kind=dp) function grad_R(f, i, j, llog)
-    ! Radial derivative of f (or ln f) at constant z, at the centre of ring (i,j).
-    ! Centred differences along i and along j (one-sided where a neighbour is missing
-    ! or, for ln f, empty), combined to remove the variation of z along i (and of R
-    ! along j on spherical grids). In 2D, the neighbour below j=1 is its mirror image.
+  real(kind=dp) function grad_R(f, ok, i, j)
+    ! Radial derivative of f at constant z, at the centre of ring (i,j), using only the
+    ! rings where ok is true (f = ln P: non-empty rings). Centred differences along i
+    ! and along j (one-sided where a neighbour is missing), combined to remove the
+    ! variation of z along i (and of R along j on spherical grids). In 2D, the neighbour
+    ! below j=1 is its mirror image.
+    ! (No internal procedures here: with them, ifort -O3 -fp-model fast=2 gave wrong values)
 
     real(kind=dp), dimension(n_rad,jmin:nz), intent(in) :: f
+    logical, dimension(n_rad,jmin:nz), intent(in) :: ok
     integer, intent(in) :: i, j
-    logical, intent(in) :: llog
 
-    real(kind=dp) :: dRa, dza, dfa, dRb, dzb, dfb, det
-    real(kind=dp) :: R1, z1, f1, R2, z2, f2
-    logical :: la, lb, ok1, ok2
+    real(kind=dp) :: dRa, dza, dfa, dRb, dzb, dfb, det, Rc, zc, fc
     integer :: jp, jm, ip, im
+    logical :: okm, okp
 
     grad_R = 0.0_dp
+    Rc = R2d(i,j) ; zc = z2d(i,j) ; fc = f(i,j)
 
     ! Along i: nearest valid neighbours at least dlnR_min away (or the last valid ones)
     ip = i
     do while (ip < n_rad)
-       if (.not.valid(f(ip+1,j))) exit
+       if (.not.ok(ip+1,j)) exit
        ip = ip + 1
-       if (log(R2d(ip,j)/R2d(i,j)) >= dlnR_min) exit
+       if (log(R2d(ip,j)/Rc) >= dlnR_min) exit
     enddo
     im = i
     do while (im > 1)
-       if (.not.valid(f(im-1,j))) exit
+       if (.not.ok(im-1,j)) exit
        im = im - 1
-       if (log(R2d(i,j)/R2d(im,j)) >= dlnR_min) exit
+       if (log(Rc/R2d(im,j)) >= dlnR_min) exit
     enddo
-    ok2 = (ip > i) ; ok1 = (im < i)
-    la = .true.
-    if (ok1 .and. ok2) then
-       R1 = R2d(im,j) ; z1 = z2d(im,j) ; f1 = val(f(im,j))
-       R2 = R2d(ip,j) ; z2 = z2d(ip,j) ; f2 = val(f(ip,j))
-    else if (ok2) then
-       R1 = R2d(i,j) ; z1 = z2d(i,j) ; f1 = val(f(i,j))
-       R2 = R2d(ip,j) ; z2 = z2d(ip,j) ; f2 = val(f(ip,j))
-    else if (ok1) then
-       R1 = R2d(im,j) ; z1 = z2d(im,j) ; f1 = val(f(im,j))
-       R2 = R2d(i,j) ; z2 = z2d(i,j) ; f2 = val(f(i,j))
-    else
-       la = .false.
-    endif
-    if (.not.la) return
-    dRa = R2 - R1 ; dza = z2 - z1 ; dfa = f2 - f1
+    if (ip == im) return ! no radial neighbour
+    dRa = R2d(ip,j) - R2d(im,j)
+    dza = z2d(ip,j) - z2d(im,j)
+    dfa = f(ip,j) - f(im,j)
 
     ! Along j (skipping j=0)
     jp = j+1 ; if (jp == 0) jp = 1
     jm = j-1 ; if (jm == 0) jm = -1
-    ok2 = .false. ; ok1 = .false.
-    if (jp <= nz) ok2 = valid(f(i,jp))
-    if (jm >= jmin) then
-       ok1 = valid(f(i,jm))
-    else if (j == 1) then ! 2D: mirror image of the cell
-       ok1 = .true.
-    endif
-    lb = .true.
-    if (ok1) then
-       if (jm >= jmin) then
-          R1 = R2d(i,jm) ; z1 = z2d(i,jm) ; f1 = val(f(i,jm))
-       else
-          R1 = R2d(i,j) ; z1 = -z2d(i,j) ; f1 = val(f(i,j))
-       endif
-    endif
-    if (ok1 .and. ok2) then
-       R2 = R2d(i,jp) ; z2 = z2d(i,jp) ; f2 = val(f(i,jp))
-    else if (ok2) then
-       R1 = R2d(i,j) ; z1 = z2d(i,j) ; f1 = val(f(i,j))
-       R2 = R2d(i,jp) ; z2 = z2d(i,jp) ; f2 = val(f(i,jp))
-    else if (ok1) then
-       R2 = R2d(i,j) ; z2 = z2d(i,j) ; f2 = val(f(i,j))
+    okp = .false.
+    if (jp <= nz) okp = ok(i,jp)
+    okm = .false.
+    if (jm >= jmin) okm = ok(i,jm)
+
+    if (okm .and. okp) then
+       dRb = R2d(i,jp) - R2d(i,jm) ; dzb = z2d(i,jp) - z2d(i,jm) ; dfb = f(i,jp) - f(i,jm)
+    else if ((jm < jmin) .and. (j == 1) .and. okp) then ! 2D: mirror image of the cell below
+       dRb = R2d(i,jp) - Rc ; dzb = z2d(i,jp) + zc ; dfb = f(i,jp) - fc
+    else if (okp) then
+       dRb = R2d(i,jp) - Rc ; dzb = z2d(i,jp) - zc ; dfb = f(i,jp) - fc
+    else if (okm) then
+       dRb = Rc - R2d(i,jm) ; dzb = zc - z2d(i,jm) ; dfb = fc - f(i,jm)
+    else if ((jm < jmin) .and. (j == 1)) then ! 2D, only the mirror image: f even in z
+       dRb = 0.0_dp ; dzb = 2.0_dp * zc ; dfb = 0.0_dp
     else
-       lb = .false.
+       grad_R = dfa / dRa ! no vertical information
+       return
     endif
 
-    if (lb) then
-       dRb = R2 - R1 ; dzb = z2 - z1 ; dfb = f2 - f1
-       det = dRa * dzb - dza * dRb
-       if (abs(det) > 1e-12_dp * abs(dRa * dzb)) then
-          grad_R = (dfa * dzb - dza * dfb) / det
-          return
-       endif
+    det = dRa * dzb - dza * dRb
+    if (abs(det) > 1e-12_dp * abs(dRa * dzb)) then
+       grad_R = (dfa * dzb - dza * dfb) / det
+    else
+       grad_R = dfa / dRa
     endif
-    grad_R = dfa / dRa ! no vertical information
 
     return
-
-  contains
-
-    logical function valid(x)
-      real(kind=dp), intent(in) :: x
-      if (llog) then
-         valid = (x > 0.0_dp)
-      else
-         valid = .true.
-      endif
-    end function valid
-
-    real(kind=dp) function val(x)
-      real(kind=dp), intent(in) :: x
-      if (llog) then
-         val = log(x)
-      else
-         val = x
-      endif
-    end function val
 
   end function grad_R
 
