@@ -6,8 +6,8 @@
 # earlier download) is used without downloading.
 set -e
 
-TEST_DATA_FILE="test_data_04d7edb4222237385df3247d84aa9819ecd844bc_31_10_2026.tgz"
-TEST_DATA_ID="1FG3xlhjcmDPUwny1SeRJ77_AQmQ1BQkV"
+TEST_DATA_FILE="test_data_cdcd08d3881468ab5c6de46fff4652bb754b1de1_25_12_2026.tgz"
+TEST_DATA_ID=""
 TEST_DATA_REPO="cpinte/mcfost"
 
 github_url="https://github.com/${TEST_DATA_REPO}/releases/download/test-data/${TEST_DATA_FILE}"
@@ -44,6 +44,7 @@ tar xzf "${TEST_DATA_FILE}"
 
 
 #Previous versions:
+#test_data_04d7edb4222237385df3247d84aa9819ecd844bc_31_10_2026.tgz until 26/12/2026
 #test_data_87c1d27b35eda13bbd028978427b0a28af6ac131_28_10_2026.tgz until 31/10/2026
 #test_data_c5e7889ace157f1d440c2a5f56c8a27f7622b069_26_10_2026.tgz until 28/10/2026
 #test_data_7ffa5623ce83a717f3c7302f810e7ae3be3d916d_26_10_2026.tgz until 26/10/2026

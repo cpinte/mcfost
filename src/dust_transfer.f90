@@ -800,12 +800,14 @@ end subroutine dust_transfer_sub
 
 !***********************************************************
 
-subroutine mc_photon_loop(lambda_in, n_photons2, n_phot_lim, nnfot1_start, laffichage)
+subroutine mc_photon_loop(lambda_in, n_photons2, n_phot_lim, nnfot1_start, laffichage, lno_capteur)
   ! Monte Carlo photon loop — shared kernel used by thermal, image, and SED modes.
   ! The mode-dependent behaviour is controlled by module-level flags:
   !   letape_th  -> thermal structure (multi-wavelength, re-emission)
   !   lmono      -> monochromatic (forced scattering, image/SED)
   !   lmono0     -> image mode (fixed photon count)
+  ! lno_capteur: packets leaving the grid are not binned (MC images and SEDs not
+  ! allocated, e.g. scattered continuum of the molecular lines)
   ! C. Pinte
   ! 07/2026 — Extracted from dust_transfer_sub
 
@@ -816,9 +818,11 @@ subroutine mc_photon_loop(lambda_in, n_photons2, n_phot_lim, nnfot1_start, laffi
   integer, intent(in) :: lambda_in, n_photons2, nnfot1_start
   real, intent(in) :: n_phot_lim
   logical, intent(in) :: laffichage
+  logical, intent(in), optional :: lno_capteur
 
   ! Local variables
   type(photon_packet) :: pkt
+  logical :: lcapteur
   integer :: id, capt, ibar, n_photons1_cumul, n_photons2_local, nnfot1
   real :: rand
   logical :: lintersect
@@ -828,6 +832,8 @@ subroutine mc_photon_loop(lambda_in, n_photons2, n_phot_lim, nnfot1_start, laffi
 
   ibar = 1
   n_photons1_cumul = 0
+  lcapteur = .true.
+  if (present(lno_capteur)) lcapteur = .not.lno_capteur
 
   ! OMP parallel photon transport loop
   !$omp parallel &
@@ -836,7 +842,7 @@ subroutine mc_photon_loop(lambda_in, n_photons2, n_phot_lim, nnfot1_start, laffi
   !$omp private(id,lintersect,p_nnfot2,nnfot2,n_phot_sed2,n_phot_envoyes_in_loop,rand) &
   !$omp private(capt,nnfot1) &
   !$omp shared(lambda_in, n_photons2, nnfot1_start,n_photons_loop,capt_sup,n_phot_lim,lscatt_ray_tracing1) &
-  !$omp shared(n_phot_envoyes,nb_proc,l_p_lambda_is_lambda) &
+  !$omp shared(n_phot_envoyes,nb_proc,l_p_lambda_is_lambda,lcapteur) &
   !$omp shared(stream,laffichage,lmono,lmono0,lProDiMo,lML,letape_th,tab_lambda,n_photons_lambda, n_photons1_cumul,ibar)
   n_photons2_local = n_photons2
   if (letape_th) then
@@ -886,7 +892,7 @@ subroutine mc_photon_loop(lambda_in, n_photons2, n_phot_lim, nnfot1_start, laffi
         if (lintersect) call propagate_packet(id, pkt)
 
         ! The packet has now exited : on le met dans le bon capteur
-        if (pkt%alive.and.(.not.pkt%flag_ISM)) then
+        if (lcapteur.and.pkt%alive.and.(.not.pkt%flag_ISM)) then
            call capteur(id, pkt, capt)
            if (capt == capt_sup) n_phot_sed2 = n_phot_sed2 + 1.0_dp ! number of photons received for step 2
         endif

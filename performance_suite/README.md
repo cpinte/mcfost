@@ -115,6 +115,7 @@ phase (`TIMING <phase> <seconds> <calls>`). Phases can be nested: `init` and
 | `output` | Writing the temperature, SED and image files of the dust transfer |
 | `mol`, `atom` | Molecular and atomic line transfer |
 | `mol_output` | Writing of the line cubes (gzip on close), within `mol` |
+| `mol_scatt` | Dust scattered continuum of the lines: one Monte Carlo run and the source functions per ray-traced transition, within `mol` |
 
 ## Workloads
 
@@ -133,6 +134,9 @@ Built from the models of the test suite (`test_suite/get_test_data.sh`).
 | W7 | `discF_00500` (Phantom), CO, 51 channels | temperature and line cubes, `-mol -no_SED` | `mc_temperature`, `mol`, `mol_output` |
 
 On an Apple M3 Max with 8 threads: W1 8.5 s, W2 6 s, W3 2.5 s, W4 29 s, W5 6 s.
+
+W3 and W7 include the dust scattered continuum of the lines since it is on by default
+(`mol_scatt`): their `mol` times are not comparable with older binaries.
 A pass with 3 repeats of two binaries takes about 10 minutes there.
 On a full node (64 threads), W1 and W4 only have a few seconds of Monte Carlo: use W1L and W4L.
 Each results file also records the number of NUMA nodes (`# numa_nodes`) and keeps the full

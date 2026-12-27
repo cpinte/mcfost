@@ -508,7 +508,7 @@ subroutine normalise_Mueller_matrix(lambda,igrain, s11,s12,s22,s33,s34,s44, norm
 
   ! S11 integration for angle selection
   if (scattering_method==1) then
-     prob_s11(lambda,igrain,0)=0.0
+     prob_s11(lambda,igrain,0:1)=0.0 ! prob(1) is the base of the sum (see calc_local_scattering_matrices)
      dtheta = pi/real(nang_scatt)
 
      do j=2,nang_scatt ! scattering probability up to angle j, j=0 is skipped because sin(theta) = 0

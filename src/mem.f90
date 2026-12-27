@@ -435,15 +435,53 @@ end subroutine realloc_dust_mol
 
 !******************************************************************************
 
+subroutine alloc_phase_function_mol()
+  ! Per-grain Mueller matrices at the line wavelengths (n_lambda = nTrans_tot), for the
+  ! scattered continuum of the lines with the full phase function (aniso_method = 1)
+
+  integer :: alloc_status
+
+  call dealloc_phase_function_mol()
+  allocate(tab_s11(0:nang_scatt,n_grains_tot,n_lambda), tab_s12(0:nang_scatt,n_grains_tot,n_lambda), &
+       tab_s22(0:nang_scatt,n_grains_tot,n_lambda), tab_s33(0:nang_scatt,n_grains_tot,n_lambda), &
+       tab_s34(0:nang_scatt,n_grains_tot,n_lambda), tab_s44(0:nang_scatt,n_grains_tot,n_lambda), &
+       prob_s11(n_lambda,n_grains_tot,0:nang_scatt), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error tab_s11 (mol)')
+  tab_s11 = 0 ; tab_s12 = 0 ; tab_s22 = 0 ; tab_s33 = 0 ; tab_s34 = 0 ; tab_s44 = 0 ; prob_s11 = 0
+
+  return
+
+end subroutine alloc_phase_function_mol
+
+!******************************************************************************
+
+subroutine dealloc_phase_function_mol()
+
+  if (allocated(tab_s11)) deallocate(tab_s11)
+  if (allocated(tab_s12)) deallocate(tab_s12)
+  if (allocated(tab_s22)) deallocate(tab_s22)
+  if (allocated(tab_s33)) deallocate(tab_s33)
+  if (allocated(tab_s34)) deallocate(tab_s34)
+  if (allocated(tab_s44)) deallocate(tab_s44)
+  if (allocated(prob_s11)) deallocate(prob_s11)
+
+  return
+
+end subroutine dealloc_phase_function_mol
+
+!******************************************************************************
+
 subroutine clean_mem_dust_mol()
 
   ! Ne reste que tab_lambda, tab_delta_lambda, tab_lambda_inf, tab_lambda_sup, kappa, emissivite_dust
   ! et star_spectrum, star_spectrum_cumul
+  ! Called at the end of init_dust_mol, or after the scattered continuum of the lines
+  if (.not.allocated(tab_amu1)) return
   deallocate(tab_amu1, tab_amu2,tab_amu1_coating, tab_amu2_coating)
   deallocate(tab_albedo)
   deallocate(C_ext, C_sca, C_abs, C_abs_norm, tab_g)
   !deallocate(kappa_abs_LTE)
-  deallocate(tab_albedo_pos)
+  ! tab_albedo_pos is kept: kappa_abs_cont needs it (freed by dealloc_emission_mol)
   if (allocated(tab_g_pos)) deallocate(tab_g_pos)
 
   return
@@ -509,6 +547,7 @@ subroutine realloc_dust_atom()
      kappa_abs_nLTE = 0.0
   endif
 
+  if (allocated(tab_albedo_pos)) deallocate(tab_albedo_pos)
   allocate(tab_albedo_pos(p_n_cells,n_lambda),stat=alloc_status)
   if (alloc_status > 0) call error('Allocation error tab_albedo_pos (realloc atom)')
   tab_albedo_pos = 0
@@ -867,6 +906,8 @@ subroutine dealloc_emission_mol()
   ! Deallocates what was not freed by clean_mem_dust_mol
   deallocate(tab_lambda, tab_delta_lambda, tab_lambda_inf, tab_lambda_sup)
   deallocate(kappa,kappa_abs_LTE,kappa_factor,emissivite_dust)
+  if (allocated(tab_albedo_pos)) deallocate(tab_albedo_pos)
+  if (allocated(kappa_abs_nLTE)) deallocate(kappa_abs_nLTE)
 
   call deallocate_stellar_spectra()
 
