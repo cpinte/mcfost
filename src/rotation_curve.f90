@@ -270,15 +270,13 @@ contains
 
     integer, parameter :: n_sub_max = 32
     real(kind=dp), dimension(:), allocatable :: m_s, R_s, z_s, a1, a2, b1, b2, ext_R, ext_z
-    integer :: n_src, i, j, k, is, i2, j2, n1, n2, s1, s2, alloc_status
+    integer :: n_src, i, j, k, is, j2, n1, n2, s1, s2, alloc_status
     real(kind=dp) :: R, z, d, phi_loc, x1, x2, w, w_sum, Rs, zs, sum_m
     logical :: lsph_cell
 
     ! Sources: mass [kg] and ring position [AU] of each cell (2D: half mass on each side)
     if (lself_gravity_thin) then
        n_src = n_rad
-    else if (l3D) then
-       n_src = n_rad * 2 * nz
     else
        n_src = n_rad * 2 * nz
     endif
