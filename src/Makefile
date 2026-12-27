@@ -332,6 +332,13 @@ $(XGBOOST_WRAPPER).o :  $(XGBOOST_WRAPPER).cpp
 %.o : %.f90
 	$(FC) $(FFLAGS) -c -DPOINTER_SIZE=8 $< -o $@ $(INCLUDE)
 
+# ifort (2021.8 and 2021.10, -O3) miscompiles rotation_curve.f90: the pressure support term is
+# wrong (right at -O2, -O0, with -unroll0 or -fp-model precise, and with gfortran)
+ifeq ($(SYSTEM), ifort)
+rotation_curve.o : rotation_curve.f90
+	$(FC) $(subst -O3,-O2,$(FFLAGS)) -c -DPOINTER_SIZE=8 $< -o $@ $(INCLUDE)
+endif
+
 io_prodimo.o : sha.f90
 
 init_mcfost.o : sha.f90

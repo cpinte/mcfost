@@ -192,7 +192,7 @@ contains
     ! and along j (one-sided where a neighbour is missing), combined to remove the
     ! variation of z along i (and of R along j on spherical grids). In 2D, the neighbour
     ! below j=1 is its mirror image.
-    ! (No internal procedures here: with them, ifort -O3 -fp-model fast=2 gave wrong values)
+    ! (ifort 2021 miscompiles this module at -O3: compiled at -O2 with ifort, see the Makefile)
 
     real(kind=dp), dimension(n_rad,jmin:nz), intent(in) :: f
     logical, dimension(n_rad,jmin:nz), intent(in) :: ok
