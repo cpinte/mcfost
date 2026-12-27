@@ -5,6 +5,7 @@ module mol_transfer
   use naleat
   use utils
   use molecular_emission
+  use rotation_curve, only : add_rotation_terms
   !$ use omp_lib
 
   use input
@@ -1307,6 +1308,8 @@ subroutine init_molecular_disk(imol)
                    ((r_grid(icell)**2 + z_grid(icell)**2)**1.5 * AU_to_m) )
            enddo
         endif
+        ! Pressure support and self-gravity
+        if (lpressure_support .or. lself_gravity) call add_rotation_terms(trim(data_dir2(imol))//"/rotation.fits.gz")
      endif
 
      if (lvturb_in_cs) then

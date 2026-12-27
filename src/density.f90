@@ -13,7 +13,8 @@ module density
   implicit none
   save
 
-  public :: gas_density, gas_mass, surface_density, gas_density_midplane, dust_density_o_n_grains, dust_mass, icell_not_empty, &
+  public :: gas_density, gas_mass, gas_pressure_zone, surface_density, gas_density_midplane, &
+       dust_density_o_n_grains, dust_mass, icell_not_empty, &
        define_density, define_density_wall3d, define_dust_density, read_density_file, check_density_file_Voronoi_variable_dust, &
        densite_seb_charnoz2, densite_seb_charnoz, read_sigma_file, normalize_dust_density, &
        reduce_density, read_Voronoi_fits_file, find_non_empty_cell, redistribute_dust_hydrostatic
@@ -23,6 +24,9 @@ module density
   real(kind=dp), dimension(:), allocatable :: gas_density, gas_mass ! n_rad, nz, n_az, Units: part.m-3 and g : H2
   real(kind=dp), dimension(:,:), allocatable :: gas_density_midplane   ! gas_density gives the midplane density for j=0
   real(kind=dp), dimension(:,:), allocatable :: Surface_density
+  ! Gas pressure / k of each zone (-pressure_support, parametric discs), part.m-3 x m2.s-2:
+  ! n_k c_s,k^2 with c_s,k = H_k Omega_K (vertically isothermal, consistent with the scale height)
+  real(kind=dp), dimension(:,:), allocatable :: gas_pressure_zone ! n_cells, n_zones
 
   ! dust_density_o_n_grains * n_grains is in part.cm-3, where n_grains is normalised to 1
   real(kind=dp), dimension(:,:), allocatable :: dust_density_o_n_grains ! (n_grains_tot or n_zones, n_cells)
@@ -60,7 +64,7 @@ subroutine define_gas_density()
   integer :: i,j, k, izone, alloc_status, icell
   real(kind=dp), dimension(n_zones) :: cst_gaz
   real(kind=dp) :: z, density, fact_exp, rsph, mass, puffed, factor, z0, phi, surface, H, C, total_sum
-  real(kind=dp) :: rcyl2, z2, rin2, rmax2, rmin2, rcyl, coeff_exp
+  real(kind=dp) :: rcyl2, z2, rin2, rmax2, rmin2, rcyl, coeff_exp, GM_star
 
   type(disk_zone_type) :: dz
 
@@ -72,6 +76,14 @@ subroutine define_gas_density()
   allocate(gas_density_tmp(n_cells), gas_density_midplane_tmp(n_rad,n_az), stat=alloc_status)
   gas_density_tmp = 0.0 ; gas_density_midplane_tmp = 0.0
   gas_density = 0.0 ;
+
+  if (allocated(gas_pressure_zone)) deallocate(gas_pressure_zone)
+  if (lpressure_support) then
+     allocate(gas_pressure_zone(n_cells,n_zones), stat=alloc_status)
+     if (alloc_status > 0) call error('Allocation error gas_pressure_zone')
+     gas_pressure_zone = 0.0_dp
+  endif
+  GM_star = Ggrav * sum(star(:)%M) * Msun_to_kg
 
 
   do izone=1, n_zones
@@ -319,10 +331,12 @@ subroutine define_gas_density()
      mass =  mass * mu_mH * AU3_to_m3 * g_to_Msun
 
      !$omp parallel default(none) &
-     !$omp private(i,k,j,icell) &
+     !$omp private(i,k,j,icell,rcyl,H,puffed) &
      !$omp shared(dz,mass, factor,volume,lcavity,cavity,gas_mass,n_rad,nz,n_az,j_start) &
      !$omp shared(lcorrect_density,gas_density,gas_density_tmp,gas_density_midplane,gas_density_midplane_tmp) &
-     !$omp shared(correct_density_Rin,correct_density_Rout,correct_density_factor,cell_map)
+     !$omp shared(correct_density_Rin,correct_density_Rout,correct_density_factor,cell_map) &
+     !$omp shared(lpressure_support,gas_pressure_zone,izone,r_grid,GM_star) &
+     !$omp shared(lpuffed_rim,puffed_rim_h,puffed_rim_r,puffed_rim_delta_r)
 
      ! Adding zone density to total density
      if (mass > 0.0) then ! for the case where gas_to_dust = 0.
@@ -335,6 +349,17 @@ subroutine define_gas_density()
                  if (j==0) cycle bz_gas_mass2
                  icell = cell_map(i,j,k)
                  gas_density(icell) = gas_density(icell) + gas_density_tmp(icell) * factor
+                 ! Pressure of the zone: c_s = H Omega_K, with the scale height of the density
+                 ! (envelopes have no scale height: no pressure support)
+                 if (lpressure_support .and. (dz%geometry /= 3)) then
+                    rcyl = r_grid(icell)
+                    puffed = 1.0_dp
+                    if (lpuffed_rim .and. (dz%geometry <= 2)) &
+                         puffed = 1.0 + (puffed_rim_h - 1.0) / (exp((rcyl - puffed_rim_r)/puffed_rim_delta_r) + 1.0)
+                    H = dz%sclht * (rcyl/dz%rref)**dz%exp_beta * puffed
+                    gas_pressure_zone(icell,izone) = gas_density_tmp(icell) * factor * &
+                         GM_star * H**2 / (rcyl**3 * AU_to_m)
+                 endif
               enddo bz_gas_mass2
               gas_density_midplane(i,k) = gas_density_midplane(i,k) + gas_density_midplane_tmp(i,k) * factor
            enddo !k
@@ -350,7 +375,8 @@ subroutine define_gas_density()
   !$omp parallel default(none) &
   !$omp private(icell,surface) &
   !$omp shared(lcavity,cavity,r_grid,gas_density,correct_density_Rin,correct_density_Rout,correct_density_factor) &
-  !$omp shared(gas_mass,volume,n_cells,z_grid,lcorrect_density, factor)
+  !$omp shared(gas_mass,volume,n_cells,z_grid,lcorrect_density, factor) &
+  !$omp shared(lpressure_support,gas_pressure_zone)
 
   ! Adding empty cavity
   if (lcavity) then
@@ -359,6 +385,7 @@ subroutine define_gas_density()
         surface = cavity%sclht * (r_grid(icell) / cavity%rref)**cavity%exp_beta
         if (abs(z_grid(icell)) > surface) then
            gas_density(icell) = 0.0_dp
+           if (lpressure_support) gas_pressure_zone(icell,:) = 0.0_dp
         endif
      enddo
      !$omp end do
@@ -378,6 +405,7 @@ subroutine define_gas_density()
         if ((r_grid(icell) >= correct_density_Rin).and.(r_grid(icell) <= correct_density_Rout)) then
            gas_density(icell) = gas_density(icell) *  correct_density_factor
            gas_mass(icell) = gas_mass(icell) *  correct_density_factor
+           if (lpressure_support) gas_pressure_zone(icell,:) = gas_pressure_zone(icell,:) * correct_density_factor
         endif
      enddo
      !$omp end do

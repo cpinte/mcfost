@@ -514,6 +514,88 @@ def test_mol_dust_scattering(model_name):
     assert max_dev_ns > 0.1, f"no scattered light: maximum deviation {max_dev_ns:.3f}"
 
 
+def _elliptic_KE(m):
+    # complete elliptic integrals K(k) and E(k), m = k^2, by the arithmetic-geometric mean
+    a = np.ones_like(m) ; b = np.sqrt(1.0 - m) ; c = np.sqrt(m)
+    s = 0.5 * m ; p = 0.5
+    for _ in range(40):
+        a, b, c = 0.5*(a+b), np.sqrt(a*b), 0.5*(a-b)
+        p *= 2.0
+        s = s + p * c**2
+    K = 0.5*np.pi / a
+    return K, K * (1.0 - s)
+
+
+def test_rotation_curve():
+    # -pressure_support and -self_gravity(_thin) on a tapered disc (gamma = 1, Rc = 100 au,
+    # H/R = 0.1 at 100 au, flaring 1.25, M_gas = 0.1 Msun around 1 Msun):
+    # - pressure: exact derivative of the parametric density with c_s = H Omega_K:
+    #   v_P^2 = v_K^2 (H/R)^2 [p + beta - 3 - (2-g)(R/Rc)^(2-g)] + beta v_K^2 (z/R)^2
+    # - self-gravity: Veronesi et al. 2024 (Eq. 6) for the thin disc, by quadrature
+    #   (vertically extended disc: within a few percent above the midplane)
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "rotation_curve"
+    clean_results(root_dir)
+    os.makedirs(root_dir)
+    para = root_dir+"/taper.para"
+    make_para("test_data/ref3.0/ref3.0.para", para,
+              {"zone type": set_first_value("2"),
+               "Rin, edge, Rout, Rc": set_first_values("1.0 0.0 800. 100."),
+               "flaring exponent": set_first_value("1.25"),
+               "surface density exponent": set_first_values("-1.0 -1.0"),
+               "grid (nx,ny)": set_first_values("11 11"), # small maps: only the velocity field is tested
+               "RT: imin, imax, n_incl": set_first_values("0 0 1")})
+    for d in ["P", "SG", "SG_thin", "all"]:
+        os.makedirs(root_dir+"/"+d+"/data_th")
+        shutil.copy("test_data/ref3.0/data_th/Temperature.fits.gz", root_dir+"/"+d+"/data_th")
+    run_mcfost(para, root_dir+"/struct", "-disk_struct", timeout=60)
+    opts = {"P": "-pressure_support", "SG": "-self_gravity", "SG_thin": "-self_gravity_thin",
+            "all": "-pressure_support -self_gravity"}
+    rot = {}
+    for d, o in opts.items():
+        run_mcfost(para, root_dir+"/"+d, "-mol -no_T -no_SED -no_mol_dust_scatt "+o, timeout=300)
+        rot[d] = fits.getdata(output_file(root_dir+"/"+d+"/data_CO/rotation.fits.gz")) # (4, nz, n_rad)
+        assert np.all(np.isfinite(rot[d]))
+
+    G = 6.67430e-11 ; Msun = 1.98840987e30 ; AU = 1.495978707e11
+    grid = fits.getdata(output_file(root_dir+"/struct/data_disk/grid.fits.gz"))
+    R = grid[0,0] ; z = grid[1,0]
+    rho = fits.getdata(output_file(root_dir+"/struct/data_disk/gas_density.fits.gz"))
+    vK2 = G * Msun / (R * AU)
+    p, beta, g, Rc = -1.0, 1.25, 1.0, 100.0
+    H = 10.0 * (R/100.0)**beta
+
+    # Pressure
+    vP2 = vK2 * (H/R)**2 * (p + beta - 3 - (2-g)*(R/Rc)**(2-g)) + beta * vK2 * (z/R)**2
+    m = (rho > 1e-30*rho.max()) & (R > 1.2) & (R < 700) & (z/H < 3)
+    dev = np.abs(rot["P"][1] - vP2)[m] / vK2[m]
+    assert dev.max() < 2e-3, f"pressure term: max |v_P^2 - analytic| / v_K^2 = {dev.max():.2e}"
+
+    # Self-gravity: thin-disc reference (Eq. 6), surface density normalised on the grid
+    r = np.geomspace(1.0, 800.0, 200001)
+    sigma = (r/Rc)**(-g) * np.exp(-(r/Rc)**(2-g))
+    trapezoid = lambda f, x: np.sum(0.5 * (f[1:] + f[:-1]) * np.diff(x))
+    sigma *= 0.1 * Msun / trapezoid(2*np.pi * r * sigma, r) / AU**2
+    for i in [40, 60, 75, 85, 95]:
+        for j in range(R.shape[0]):
+            if not (0.1 < z[j,i]/R[j,i] < 0.4) or (j % 10):
+                continue
+            Rx, zx = R[j,i], z[j,i]
+            m2 = 4*Rx*r / ((Rx+r)**2 + zx**2)
+            K, E = _elliptic_KE(m2)
+            f = (K - (r**2 - Rx**2 + zx**2) / ((r-Rx)**2 + zx**2) * E) * 2*r / np.sqrt((Rx+r)**2 + zx**2) * sigma
+            ref = G * trapezoid(f, r) * AU
+            thin = rot["SG_thin"][2][j,i] ; ext = rot["SG"][2][j,i]
+            assert abs(thin/ref - 1) < 0.01, f"R={Rx:.1f} z/R={zx/Rx:.2f}: thin / reference = {thin/ref:.4f}"
+            assert abs(ext/ref - 1) < 0.03, f"R={Rx:.1f} z/R={zx/Rx:.2f}: extended / reference = {ext/ref:.4f}"
+
+    # The terms add up
+    a = rot["all"]
+    s = (a[3] > 0)
+    assert np.allclose(a[3][s]**2, (a[0] + rot["P"][1] + rot["SG"][2])[s], rtol=1e-5)
+
+
 def test_seed_image():
     # With -seed, results are written in root_dir/seed=<n>: an image run with the same
     # seed must read the temperature computed there (J5: Tfile ignored seed_dir)

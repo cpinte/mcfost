@@ -1379,6 +1379,16 @@ subroutine initialisation_mcfost()
      case("-cylindrical_rotation","-cyl_rotation","-cyl_rot")
         i_arg = i_arg + 1
         lcylindrical_rotation = .true.
+     case("-pressure_support")
+        i_arg = i_arg + 1
+        lpressure_support = .true.
+     case("-self_gravity")
+        i_arg = i_arg + 1
+        lself_gravity = .true.
+     case("-self_gravity_thin")
+        i_arg = i_arg + 1
+        lself_gravity = .true.
+        lself_gravity_thin = .true.
      case("-phase_function","-phase-function","-phase_function_file","-phase-function-file")
         i_arg = i_arg + 1
         lphase_function_file = .true.
@@ -2232,6 +2242,9 @@ subroutine display_help()
   write(*,*) "        : -correct_Tgas <factor> : applies a factor to the gas temperature"
   write(*,*) "        : -chi_infall <value> : v_infall/v_kepler"
   write(*,*) "        : -cylindrical_rotation : forces Keplerian velocity independent of z"
+  write(*,*) "        : -pressure_support : adds the gas pressure gradient to the rotation curve"
+  write(*,*) "        : -self_gravity : adds the disc self-gravity to the rotation curve"
+  write(*,*) "        : -self_gravity_thin : same, with the disc mass in the midplane (razor-thin disc)"
   write(*,*) " "
   write(*,*) " Options related to atomic lines emission"
   !healpix options missing. Waiting finle adaptive scheme.
