@@ -178,6 +178,7 @@ subroutine set_default_variables()
   ldudt_implicit = .false.
   linfall = .false.
   lcylindrical_rotation = .false.
+  lpressure_support = .false. ; lself_gravity = .false. ; lself_gravity_thin = .false.
   lforce_HG = .false.
   lphase_function_file = .false.
   ltau_surface=.false.
@@ -1385,6 +1386,7 @@ subroutine initialisation_mcfost()
      case("-self_gravity")
         i_arg = i_arg + 1
         lself_gravity = .true.
+        lself_gravity_thin = .false. ! the last of -self_gravity / -self_gravity_thin wins
      case("-self_gravity_thin")
         i_arg = i_arg + 1
         lself_gravity = .true.

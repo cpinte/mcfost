@@ -312,7 +312,7 @@ the line maps and in the non-LTE level populations.
 
 ``-cylindrical_rotation``: forces Keplerian velocity of independent of z
 
-``-pressure_support``: adds the radial pressure gradient of the gas to the rotation curve, v_phi^2 = v_star^2 + (R/rho) dP/dR. In parametric discs, each zone is vertically isothermal with c_s = H Omega_K (H from the scale height and flaring of the zone), so the velocity field is consistent with the density. When the density is hydrostatic (or read from a file), P = rho k T_gas / (mu m_H). Envelopes have no pressure support. Off by default.
+``-pressure_support``: adds the radial pressure gradient of the gas to the rotation curve, v_phi^2 = v_star^2 + (R/rho) dP/dR. In parametric discs, each zone is vertically isothermal with c_s = H Omega_K (H from the scale height and flaring of the zone), so the velocity field is consistent with the density. When the density is hydrostatic (or read from a file), P = rho k T_gas / (mu m_H). Envelopes have no pressure support. Debris zones also use c_s = H Omega_K, although their vertical profile is not Gaussian. A vertically stratified temperature (as in the exoALMA rotation-curve fits) is only accounted for with a hydrostatic density. Off by default.
 
 ``-self_gravity``: adds the self-gravity of the gas disc to the rotation curve, v_phi^2 += R dPhi_d/dR. The potential is that of the axisymmetric gas distribution of the grid (azimuthally averaged in 3D), summed over rings, without the thin-disc approximation. Mass beyond the grid is not included. Off by default.
 
