@@ -76,6 +76,8 @@ contains
        if (n > n_max) call error(pb_filename//": too many lines")
        read(line,*, iostat=ios) f_file(n), gH2_file(n), nH2_file(n), gHe_file(n), nHe_file(n)
        if (ios /= 0) call error(pb_filename//": cannot read line: "//trim(line))
+       if ((gH2_file(n) < 0.0_dp) .or. (gHe_file(n) < 0.0_dp)) &
+            call error(pb_filename//": negative broadening parameter: "//trim(line))
     enddo
     close(unit=1)
     write(*,*) "Pressure broadening: line-shape parameters read from "//trim(dir)//pb_filename
@@ -132,7 +134,7 @@ contains
           Gamma_v = c_light * Gamma_nu / nu0(it)
           pb_a(it,icell) = Gamma_v / dv_line(icell)
        enddo
-       pb_amax(icell) = maxval(pb_a(:,icell))
+       if (nTrans_rt > 0) pb_amax(icell) = maxval(pb_a(:,icell))
     enddo
 
     n_exact = count(pb_amax > a_first_order)

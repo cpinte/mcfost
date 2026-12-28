@@ -468,7 +468,8 @@ subroutine integ_ray_mol(id,imol,icell_in,x,y,z,u,v,w,iray,labs, ispeed,tab_spee
   real(kind=dp) :: x0, y0, z0, x1, y1, z1, l, l_contrib, l_void_before
   real(kind=dp), dimension(ispeed(1):ispeed(2)) :: P, dtau, dtau2, Snu, opacity
   real(kind=dp), dimension(ispeed(1):ispeed(2),nTrans) :: tau, tau2
-  real(kind=dp), dimension(:,:), allocatable :: Pt ! Voigt profiles of the transitions (-pressure_broadening)
+  ! Voigt profiles of the transitions (-pressure_broadening; one unused column otherwise)
+  real(kind=dp), dimension(ispeed(1):ispeed(2),merge(nTrans,1,lvoigt_profile)) :: Pt
   real(kind=dp), dimension(nTrans) :: tau_c
   real(kind=dp) :: dtau_c, Snu_c, kappa_cont, emis_cont
   integer :: i, iTrans, n_cell, next_cell, previous_cell, icell_star, i_star
@@ -500,7 +501,9 @@ subroutine integ_ray_mol(id,imol,icell_in,x,y,z,u,v,w,iray,labs, ispeed,tab_spee
      I02(:,:,iray,id) = 0.0_dp
   endif
 
-  if (lvoigt_profile) allocate(Pt(ispeed(1):ispeed(2),nTrans)) ! not during the NLTE iterations
+  ! Voigt profiles: line maps only (the profile of each transition is in Pt, not in P)
+  if (lvoigt_profile .and. (labs .or. lsecond_pop)) &
+       call error("integ_ray_mol: Voigt profiles are only implemented for the line maps")
 
   if (lvariable_dust) then
      p_icell => icell
@@ -931,6 +934,7 @@ subroutine line_profile_velocities(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,
   real(kind=dp), dimension(n_vpoints_max), intent(out) :: velocity
 
   real(kind=dp) ::  v0, v1, v_avg0, delta_vol_phi, xphi, yphi, zphi
+  real :: delta_v
   integer :: ivpoint
 
   ! Velocity differential across the cell
@@ -941,11 +945,11 @@ subroutine line_profile_velocities(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,
      velocity(1) = v0
   else ! Velocity is varying accross cell
      v1 = v_proj(icell,x1,y1,z1,u,v,w)
-     dv = abs(v1 - v0)
+     delta_v = abs(v1 - v0)
 
      ! Number of integration points as a function of the velocity differential
      ! compared to the line width of the starting cell
-     n_vpoints  = min(max(2,nint(dv/dv_line(icell)*20.)),n_vpoints_max)
+     n_vpoints  = min(max(2,nint(delta_v/dv_line(icell)*20.)),n_vpoints_max)
 
      ! velocity projected along the path in the cell
      do ivpoint=2, n_vpoints-1
