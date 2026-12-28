@@ -40,6 +40,8 @@ module parameters
 
   ! Rotation curve of the gas (analytic velocity fields): pressure support and self-gravity
   logical :: lpressure_support = .false., lself_gravity = .false., lself_gravity_thin = .false.
+  ! Pressure broadening of the molecular lines (Voigt profile, ray-traced maps)
+  logical :: lpressure_broadening = .false.
 
   logical :: lRE_LTE, lRE_nLTE, lnRE, lonly_LTE, lonly_nLTE
   logical :: loutput_J, loutput_J_step1, loutput_UV_field, lxJ_abs, lxJ_abs_step1

@@ -13,8 +13,11 @@ module optical_depth
   use stars, only : intersect_stars, star_rad
   use opacity_atom, only : opacity_atom_bb_loc, contopac_atom_loc, Itot, psi
   use photon_packets, only : photon_packet
+  use pressure_broadening, only : lvoigt_profile, voigt_profiles
 
   implicit none
+
+  integer, parameter :: n_vpoints_max = 200 ! points along the path in a cell for the line profile (not very critical)
 
 
   contains
@@ -465,6 +468,8 @@ subroutine integ_ray_mol(id,imol,icell_in,x,y,z,u,v,w,iray,labs, ispeed,tab_spee
   real(kind=dp) :: x0, y0, z0, x1, y1, z1, l, l_contrib, l_void_before
   real(kind=dp), dimension(ispeed(1):ispeed(2)) :: P, dtau, dtau2, Snu, opacity
   real(kind=dp), dimension(ispeed(1):ispeed(2),nTrans) :: tau, tau2
+  ! Voigt profiles of the transitions (-pressure_broadening; one unused column otherwise)
+  real(kind=dp), dimension(ispeed(1):ispeed(2),merge(nTrans,1,lvoigt_profile)) :: Pt
   real(kind=dp), dimension(nTrans) :: tau_c
   real(kind=dp) :: dtau_c, Snu_c, kappa_cont, emis_cont
   integer :: i, iTrans, n_cell, next_cell, previous_cell, icell_star, i_star
@@ -495,6 +500,10 @@ subroutine integ_ray_mol(id,imol,icell_in,x,y,z,u,v,w,iray,labs, ispeed,tab_spee
      tau2(:,:) = 0.0_dp
      I02(:,:,iray,id) = 0.0_dp
   endif
+
+  ! Voigt profiles: line maps only (the profile of each transition is in Pt, not in P)
+  if (lvoigt_profile .and. (labs .or. lsecond_pop)) &
+       call error("integ_ray_mol: Voigt profiles are only implemented for the line maps")
 
   if (lvariable_dust) then
      p_icell => icell
@@ -537,7 +546,12 @@ subroutine integ_ray_mol(id,imol,icell_in,x,y,z,u,v,w,iray,labs, ispeed,tab_spee
         lsubtract_avg = ((n_cell == 1).and.labs)
 
         ! local line profile mutiplied by frequency
-        P(:) = local_line_profile(icell,lsubtract_avg,x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib,ispeed,tab_speed)
+        if (lvoigt_profile) then ! one profile per transition
+           call local_line_profiles_voigt(icell,lsubtract_avg,x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib, &
+                ispeed,tab_speed,nTrans,tab_Trans,Pt)
+        else
+           P(:) = local_line_profile(icell,lsubtract_avg,x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib,ispeed,tab_speed)
+        endif
 
         if ((n_cell == 1).and.labs) then
            ds(iray,id) = l_contrib
@@ -551,6 +565,7 @@ subroutine integ_ray_mol(id,imol,icell_in,x,y,z,u,v,w,iray,labs, ispeed,tab_spee
 
         do i=1,nTrans
            iTrans = tab_Trans(i) ! selecting the proper transition for ray-tracing
+           if (lvoigt_profile) P(:) = Pt(:,i)
 
            call mol_dust_continuum(icell,p_icell,iTrans,x0,y0,z0,x1,y1,z1,kappa_cont,emis_cont)
 
@@ -647,6 +662,7 @@ subroutine physical_length_mol(imol,iTrans,icell_in,x,y,z,u,v,w, ispeed, tab_spe
 
   real(kind=dp) :: x0, y0, z0, x1, y1, z1, l, l_contrib, l_void_before, ltot
   real(kind=dp), dimension(ispeed(1):ispeed(2)) :: P, tau_mol, dtau_mol, opacity
+  real(kind=dp), dimension(ispeed(1):ispeed(2),1) :: P1
   real(kind=dp) :: tau_max, tau_previous, facteur_tau, kappa_cont
 
   integer :: iTrans, n_cell, next_cell, previous_cell, iv
@@ -698,7 +714,13 @@ subroutine physical_length_mol(imol,iTrans,icell_in,x,y,z,u,v,w, ispeed, tab_spe
 
      if (lcell_not_empty) then
         ! local line profile mutiplied by frequency
-        P(:) = local_line_profile(icell,lsubtract_avg,x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib,ispeed,tab_speed)
+        if (lvoigt_profile) then
+           call local_line_profiles_voigt(icell,lsubtract_avg,x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib, &
+                ispeed,tab_speed,1,[iTrans],P1)
+           P(:) = P1(:,1)
+        else
+           P(:) = local_line_profile(icell,lsubtract_avg,x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib,ispeed,tab_speed)
+        endif
 
         ! upper or lower surface
         facteur_tau = 1.0
@@ -775,6 +797,7 @@ subroutine physical_length_mol_Flux(imol,iTrans,icell_in,x,y,z,u,v,w, ispeed, ta
 
   real(kind=dp) :: x0, y0, z0, x1, y1, z1, l, l_contrib, l_void_before, ltot
   real(kind=dp), dimension(ispeed(1):ispeed(2)) :: P, tau_mol, dtau_mol, opacity, I_mol, Snu, dI_mol
+  real(kind=dp), dimension(ispeed(1):ispeed(2),1) :: P1
   real(kind=dp) :: I_max, I_previous, kappa_cont, emis_cont
 
   integer :: iTrans, n_cell, next_cell, previous_cell
@@ -827,7 +850,13 @@ subroutine physical_length_mol_Flux(imol,iTrans,icell_in,x,y,z,u,v,w, ispeed, ta
 
      if (lcell_not_empty) then
         ! local line profile mutiplied by frequency
-        P(:) = local_line_profile(icell,lsubtract_avg,x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib,ispeed,tab_speed)
+        if (lvoigt_profile) then
+           call local_line_profiles_voigt(icell,lsubtract_avg,x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib, &
+                ispeed,tab_speed,1,[iTrans],P1)
+           P(:) = P1(:,1)
+        else
+           P(:) = local_line_profile(icell,lsubtract_avg,x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib,ispeed,tab_speed)
+        endif
 
         !do i=1,nTrans
         !iTrans = tab_Trans(i) ! selecting the proper transition for ray-tracing
@@ -893,25 +922,22 @@ end subroutine physical_length_mol_Flux
 
 !********************************************************************
 
-function local_line_profile(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib,ispeed,tab_speed)
+subroutine line_profile_velocities(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib, &
+     n_vpoints,velocity)
+  ! Projected velocities at n_vpoints points along the path in the cell (minus their average
+  ! if lsubtract_avg), at which the local line profile is averaged
 
   integer, intent(in) :: icell
   logical, intent(in) :: lsubtract_avg
   real(kind=dp), intent(in) :: x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib
-  integer, dimension(2), intent(in) :: ispeed
-  real(kind=dp), dimension(ispeed(1):ispeed(2)), intent(in) :: tab_speed
+  integer, intent(out) :: n_vpoints
+  real(kind=dp), dimension(n_vpoints_max), intent(out) :: velocity
 
-  real(kind=dp), dimension(ispeed(1):ispeed(2)) :: local_line_profile
-
-  integer, parameter :: n_vpoints_max = 200 ! not very critical
-  ! almost OK with 2 for la simu Herbig de Peter (2x faster)
-  real(kind=dp), dimension(n_vpoints_max) :: velocity
-  real(kind=dp), dimension(ispeed(1):ispeed(2)) :: tspeed
   real(kind=dp) ::  v0, v1, v_avg0, delta_vol_phi, xphi, yphi, zphi
-  integer :: ivpoint, n_vpoints
+  real :: delta_v
+  integer :: ivpoint
 
   ! Velocity differential across the cell
-  !dv = dv_proj(ri0,zj0,x0,y0,z0,x1,y1,z1,u,v,w)
   v0 = v_proj(icell,x0,y0,z0,u,v,w)
 
   if (lVoronoi) then ! Velocity is constant in cell
@@ -919,11 +945,11 @@ function local_line_profile(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,l_void_
      velocity(1) = v0
   else ! Velocity is varying accross cell
      v1 = v_proj(icell,x1,y1,z1,u,v,w)
-     dv = abs(v1 - v0)
+     delta_v = abs(v1 - v0)
 
      ! Number of integration points as a function of the velocity differential
      ! compared to the line width of the starting cell
-     n_vpoints  = min(max(2,nint(dv/dv_line(icell)*20.)),n_vpoints_max)
+     n_vpoints  = min(max(2,nint(delta_v/dv_line(icell)*20.)),n_vpoints_max)
 
      ! velocity projected along the path in the cell
      do ivpoint=2, n_vpoints-1
@@ -943,14 +969,37 @@ function local_line_profile(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,l_void_
         v_avg0 = v_avg0 + velocity(ivpoint)
      enddo
      v_avg0 = v_avg0 / real(n_vpoints,kind=dp)
-  else
-     v_avg0 = 0.0_dp
+     velocity(1:n_vpoints) = velocity(1:n_vpoints) - v_avg0
   endif
+
+  return
+
+end subroutine line_profile_velocities
+
+!***********************************************************
+
+function local_line_profile(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib,ispeed,tab_speed)
+  ! Gaussian line profile averaged along the path in the cell (common to all the transitions)
+
+  integer, intent(in) :: icell
+  logical, intent(in) :: lsubtract_avg
+  real(kind=dp), intent(in) :: x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib
+  integer, dimension(2), intent(in) :: ispeed
+  real(kind=dp), dimension(ispeed(1):ispeed(2)), intent(in) :: tab_speed
+
+  real(kind=dp), dimension(ispeed(1):ispeed(2)) :: local_line_profile
+
+  real(kind=dp), dimension(n_vpoints_max) :: velocity
+  real(kind=dp), dimension(ispeed(1):ispeed(2)) :: tspeed
+  integer :: ivpoint, n_vpoints
+
+  call line_profile_velocities(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib, &
+       n_vpoints,velocity)
 
   ! Local line profile integrated to be multiplied by the transition frequency
   local_line_profile(:) = 0.0_dp
   do ivpoint=1,n_vpoints
-     tspeed(:) = tab_speed(:) - (velocity(ivpoint) - v_avg0)
+     tspeed(:) = tab_speed(:) - velocity(ivpoint)
      local_line_profile(:) = local_line_profile(:) + phiProf(icell,ispeed,tspeed)
   enddo
   local_line_profile(:) = local_line_profile(:)/n_vpoints
@@ -958,6 +1007,32 @@ function local_line_profile(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,l_void_
   return
 
 end function local_line_profile
+
+!***********************************************************
+
+subroutine local_line_profiles_voigt(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib, &
+     ispeed,tab_speed,nTrans,tab_Trans,Pt)
+  ! Voigt line profiles (-pressure_broadening, ray tracing) of the transitions tab_Trans,
+  ! averaged along the path in the cell
+
+  integer, intent(in) :: icell, nTrans
+  logical, intent(in) :: lsubtract_avg
+  real(kind=dp), intent(in) :: x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib
+  integer, dimension(2), intent(in) :: ispeed
+  real(kind=dp), dimension(ispeed(1):ispeed(2)), intent(in) :: tab_speed
+  integer, dimension(nTrans), intent(in) :: tab_Trans
+  real(kind=dp), dimension(ispeed(1):ispeed(2),nTrans), intent(out) :: Pt
+
+  real(kind=dp), dimension(n_vpoints_max) :: velocity
+  integer :: n_vpoints
+
+  call line_profile_velocities(icell,lsubtract_avg, x0,y0,z0,x1,y1,z1,u,v,w,l_void_before,l_contrib, &
+       n_vpoints,velocity)
+  call voigt_profiles(icell, n_vpoints, velocity(1:n_vpoints), ispeed, tab_speed, nTrans, tab_Trans, Pt)
+
+  return
+
+end subroutine local_line_profiles_voigt
 
 !***********************************************************
 

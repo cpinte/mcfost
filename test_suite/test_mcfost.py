@@ -596,6 +596,78 @@ def test_rotation_curve():
     assert np.allclose(a[3][s]**2, (a[0] + rot["P"][1] + rot["SG"][2])[s], rtol=1e-5)
 
 
+def test_pressure_broadening():
+    # -pressure_broadening on a dense (gas x 1000), optically thin (CO abundance 1e-15),
+    # dust-free version of ref3.0, seen face-on (no projected rotation), CO J=1-0 and 3-2:
+    # - Voigt parameter a = Gamma_v / Delta_v (max printed) recomputed from the disc structure
+    #   (a up to ~2.5: both the first-order and the exact profiles are used)
+    # - line wings (10-75 km/s, >> Doppler width): spectrum = sum over cells of
+    #   emission x Gamma / (pi (v^2 + Gamma^2)) (1 + 3 Delta^2 / (2 v^2)), in LTE.
+    #   normalised with the Gaussian spectrum (option off). The spectral shape is tested to 1%,
+    #   the level to 15% (pixels of 2.3 au: the inner disc, which dominates the wings, is
+    #   under-resolved)
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "pressure_broadening"
+    clean_results(root_dir)
+    os.makedirs(root_dir)
+    make_para("test_data/ref3.0/ref3.0.para", root_dir+"/pb.para",
+              {"dust mass,  gas-to-dust": set_first_values("1.e-9 1.e11"),
+               "vmax (km.s^-1), n_speed": set_first_values("100.0 50"),
+               "grid (nx,ny), size": set_first_values("301 301"),
+               "cst molecule abundance": set_first_values("T 1.e-15"),
+               "RT: imin, imax, n_incl": set_first_values("0 0.0 1")})
+    # HITRAN (Gordon et al. 2022) line-shape parameters for CO J=1-0 and 3-2
+    lines = {115.2712018: (0.0755, 0.66, 0.0490, 0.51), 345.7960004: (0.0703, 0.66, 0.0467, 0.51)}
+    with open(root_dir+"/pressure_broadening.dat", "w") as f:
+        f.write("# freq [GHz] gamma_H2 n_H2 gamma_He n_He\n")
+        for nu, p in lines.items():
+            f.write("%.7f %.4f %.2f %.4f %.2f\n" % ((nu,) + p))
+    for d in ["off", "on"]:
+        os.makedirs(root_dir+"/"+d+"/data_th")
+        shutil.copy("test_data/ref3.0/data_th/Temperature.fits.gz", root_dir+"/"+d+"/data_th")
+    run_mcfost("pb.para", "struct", "-disk_struct", cwd=root_dir, timeout=60)
+    run_mcfost("pb.para", "off", "-mol -no_T -no_SED -no_mol_dust_scatt", cwd=root_dir, timeout=300)
+    stdout = run_mcfost("pb.para", "on", "-mol -no_T -no_SED -no_mol_dust_scatt -pressure_broadening",
+                        cwd=root_dir, timeout=300)
+
+    k = 1.380649e-23 ; c = 2.99792458e8 ; h = 6.62607015e-34 ; atm = 101325.0
+    mH = 1.007825032231 * 1.66053906660e-27 ; mu = 2.3 ; B_CO = 57.635968e9
+    rho = fits.getdata(root_dir+"/struct/data_disk/gas_density.fits.gz").astype(float) * 1e3 # kg/m^3
+    vol = fits.getdata(root_dir+"/struct/data_disk/volume.fits.gz").astype(float)
+    T = fits.getdata("test_data/ref3.0/data_th/Temperature.fits.gz").astype(float)
+    n = rho / (mu * mH) ; x_He = (mu - 2) / (4 - mu)
+    p_H2 = n / (1 + x_He) * k * T / atm ; p_He = x_He * p_H2
+    Delta = np.sqrt(2 * k * T / (28 * mH) + 100.0**2) # v_turb = 0.1 km/s
+    E = lambda J: h * B_CO * J * (J + 1)
+    Z = sum((2*J + 1) * np.exp(-E(J) / (k * T)) for J in range(41)) # all the levels of co@xpol.dat
+
+    cube = {d: fits.getdata(output_file(root_dir+"/"+d+"/data_CO/lines.fits.gz"))[0,0].astype(float)
+            for d in ["off", "on"]} # (n_trans, n_v, ny, nx)
+    v = np.linspace(-100e3, 100e3, cube["on"].shape[1])
+    wing = (np.abs(v) >= 10e3) & (np.abs(v) <= 75e3)
+    a_max = 0.0
+    for t, (Ju, (nu, (g_H2, n_H2, g_He, n_He))) in enumerate(zip([1, 3], lines.items())):
+        Gamma = c * (g_H2 * (296/T)**n_H2 * p_H2 + g_He * (296/T)**n_He * p_He) * c * 100 / (nu * 1e9) # HWHM [m/s]
+        a_max = max(a_max, (Gamma / Delta).max())
+        w = n * (2*Ju + 1) * np.exp(-E(Ju) / (k * T)) / Z * vol # optically thin LTE emission
+        spec = {d: cube[d][t].sum(axis=(1,2)) - cube[d][t,0].sum() for d in cube} # minus star (channel 0)
+        # normalisation: option off, Gaussian profiles sampled at the channels as in MCFOST
+        # (the lines are narrower than the channels)
+        ref_off = np.array([np.sum(w * np.exp(-(vi/Delta)**2) / (np.sqrt(np.pi) * Delta)) for vi in v])
+        norm = spec["off"].sum() / ref_off.sum()
+        ref = np.array([np.sum(w * Gamma / (np.pi * (vi**2 + Gamma**2)) * (1 + 1.5 * Delta**2 / vi**2))
+                        for vi in v[[0] + list(np.where(wing)[0])]])
+        ref = ref[1:] - ref[0] # same subtraction as for the cube (wing at 100 km/s)
+        ratio = spec["on"][wing] / (norm * ref)
+        assert np.abs(ratio / ratio.mean() - 1).max() < 0.01, f"J={Ju}: wing shape"
+        print(f"J={Ju}: wing level MCFOST / reference = {ratio.mean():.3f}")
+        assert 0.85 < ratio.mean() < 1.02, f"J={Ju}: wing level {ratio.mean():.3f}" # 0.97 and 0.93
+        assert np.all(spec["off"][wing] < 1e-6 * spec["off"].max()) # Gaussian: no wings
+    line = [l for l in stdout.splitlines() if "Pressure broadening: max a" in l][0]
+    assert abs(float(line.split("=")[1].split(",")[0]) / a_max - 1) < 1e-4
+
+
 def test_seed_image():
     # With -seed, results are written in root_dir/seed=<n>: an image run with the same
     # seed must read the temperature computed there (J5: Tfile ignored seed_dir)

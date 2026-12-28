@@ -6,6 +6,7 @@ module mol_transfer
   use utils
   use molecular_emission
   use rotation_curve, only : add_rotation_terms
+  use pressure_broadening, only : init_pressure_broadening, free_pressure_broadening, lvoigt_profile
   !$ use omp_lib
 
   use input
@@ -136,6 +137,13 @@ subroutine mol_line_transfer()
         call mol_dust_scattering(imol)
         call timer_stop(t_mol_scatt)
 
+        ! Pressure broadening: Voigt profiles in the line maps (the NLTE populations keep the
+        ! Gaussian profile)
+        if (lpressure_broadening) then
+           call init_pressure_broadening(imol)
+           lvoigt_profile = .true.
+        endif
+
         ! Surface maps: one slot per thread, summed when written. Reset once per molecule:
         ! each (pixel, inclination, azimuth) is then set by a single thread
         if (ltau_surface .or. lflux_fraction_surface) tau_surface_map = 0.0
@@ -158,6 +166,7 @@ subroutine mol_line_transfer()
 
      call dealloc_emission_mol()
      call free_mol_dust_scattering()
+     if (lpressure_broadening) call free_pressure_broadening()
 
   enddo ! imol
 
