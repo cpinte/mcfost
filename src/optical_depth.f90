@@ -468,7 +468,7 @@ subroutine integ_ray_mol(id,imol,icell_in,x,y,z,u,v,w,iray,labs, ispeed,tab_spee
   real(kind=dp) :: x0, y0, z0, x1, y1, z1, l, l_contrib, l_void_before
   real(kind=dp), dimension(ispeed(1):ispeed(2)) :: P, dtau, dtau2, Snu, opacity
   real(kind=dp), dimension(ispeed(1):ispeed(2),nTrans) :: tau, tau2
-  real(kind=dp), dimension(ispeed(1):ispeed(2),nTrans) :: Pt ! Voigt profiles of the transitions (-pressure_broadening)
+  real(kind=dp), dimension(:,:), allocatable :: Pt ! Voigt profiles of the transitions (-pressure_broadening)
   real(kind=dp), dimension(nTrans) :: tau_c
   real(kind=dp) :: dtau_c, Snu_c, kappa_cont, emis_cont
   integer :: i, iTrans, n_cell, next_cell, previous_cell, icell_star, i_star
@@ -499,6 +499,8 @@ subroutine integ_ray_mol(id,imol,icell_in,x,y,z,u,v,w,iray,labs, ispeed,tab_spee
      tau2(:,:) = 0.0_dp
      I02(:,:,iray,id) = 0.0_dp
   endif
+
+  if (lvoigt_profile) allocate(Pt(ispeed(1):ispeed(2),nTrans)) ! not during the NLTE iterations
 
   if (lvariable_dust) then
      p_icell => icell

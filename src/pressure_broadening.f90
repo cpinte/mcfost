@@ -22,7 +22,8 @@ module pressure_broadening
   use utils, only : in_dir
   use grid, only : n_cells
   use density, only : gas_density
-  use molecular_emission, only : transfreq, mol, nTrans_tot, dv_line, Tcin, norme_phiProf_m1, sigma2_phiProf_m1
+  use molecular_emission, only : transfreq, mol, nTrans_tot, dv_line, Tcin, norme_phiProf_m1, sigma2_phiProf_m1, &
+       tab_abundance, lcompute_molRT
   use voigts, only : VoigtHumlicek
 
   implicit none
@@ -117,6 +118,8 @@ contains
     allocate(pb_a(nTrans_rt,n_cells), pb_amax(n_cells))
     pb_a = 0.0_dp ; pb_amax = 0.0_dp
     do icell=1, n_cells
+       ! no molecule (e.g. freeze-out, photo-dissociation): a = 0, the line does not contribute
+       if ((.not.lcompute_molRT(icell)) .or. (tab_abundance(icell) <= tiny_real)) cycle
        n_part = gas_density(icell)
        T = Tcin(icell)
        if ((n_part <= 0.0_dp) .or. (T <= 0.0_dp) .or. (dv_line(icell) <= 0.0)) cycle

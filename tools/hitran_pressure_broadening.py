@@ -12,7 +12,7 @@ the H2/He broadening parameters (references of each parameter on hitran.org).
 
 Usage: python3 hitran_pressure_broadening.py [-o pressure_broadening.dat] [--numax 200]
 """
-import argparse, os, tempfile
+import argparse, math, tempfile
 from datetime import date
 import hapi
 
@@ -28,38 +28,39 @@ def main():
     ap.add_argument("--numax", type=float, default=200.0, help="max wavenumber [cm^-1] (pure rotation: 200)")
     args = ap.parse_args()
 
-    tmp = tempfile.mkdtemp()
-    hapi.db_begin(tmp)
     out = ["# mcfost -pressure_broadening: line-shape parameters from HITRAN (T_ref = 296 K), retrieved %s" % date.today().isoformat(),
            "# with the HITRAN API (tools/hitran_pressure_broadening.py in the mcfost repository).",
            "# Please cite the HITRAN edition (HITRAN2024: Gordon et al. 2026, JQSRT 353, 109807) and the original",
            "# sources of the broadening parameters (hitran.org/citepolicy).",
            "# freq [GHz]   gamma_H2 [cm-1/atm]  n_H2   gamma_He [cm-1/atm]  n_He   ! species, v', v'', branch J''"]
+    columns = ["nu", "gamma_H2", "n_H2", "gamma_He", "n_He",
+               "global_upper_quanta", "global_lower_quanta", "local_lower_quanta"]
     n_tot = 0
-    for M, I, label in SPECIES:
-        name = "%s_%d_%d" % (label, M, I)
-        try:
-            hapi.fetch(name, M, I, args.numin, args.numax,
-                       Parameters=["nu", "gamma_H2", "n_H2", "gamma_He", "n_He"])
-        except Exception as e:
-            print("skipping %s: %s" % (label, e))
-            continue
-        n = 0
-        with open(os.path.join(tmp, name + ".data")) as f:
-            for line in f:
-                nu = float(line[3:15])
-                extra = line.rstrip("\n").split(",")[-4:]
+    with tempfile.TemporaryDirectory() as tmp:
+        hapi.db_begin(tmp)
+        for M, I, label in SPECIES:
+            name = "%s_%d_%d" % (label, M, I)
+            try:
+                hapi.fetch(name, M, I, args.numin, args.numax,
+                           Parameters=["nu", "gamma_H2", "n_H2", "gamma_He", "n_He"])
+                cols = hapi.getColumns(name, columns)  # by name: independent of the column order
+            except Exception as e:
+                print("skipping %s: %s" % (label, e))
+                continue
+            n = 0
+            for nu, gH2, nH2, gHe, nHe, vup, vlow, quanta in zip(*cols):
                 try:
-                    gH2, nH2, gHe, nHe = (float(x) for x in extra)
-                except ValueError:
+                    gH2, nH2, gHe, nHe = (float(x) for x in (gH2, nH2, gHe, nHe))
+                except (TypeError, ValueError):
                     continue  # no H2/He broadening for this line
-                vup, vlow = line[67:82].strip(), line[82:97].strip()
-                quanta = line[112:127].strip()
+                if not (math.isfinite(gH2 + nH2 + gHe + nHe) and gH2 > 0 and gHe > 0):
+                    continue  # missing value
                 out.append("%16.7f %10.5f %7.3f %10.5f %7.3f   ! %s v=%s-%s %s" %
-                           (nu * CM1_TO_GHZ, gH2, nH2, gHe, nHe, label, vup, vlow, quanta))
+                           (float(nu) * CM1_TO_GHZ, gH2, nH2, gHe, nHe, label,
+                            str(vup).strip(), str(vlow).strip(), str(quanta).strip()))
                 n += 1
-        print("%s: %d lines" % (label, n))
-        n_tot += n
+            print("%s: %d lines" % (label, n))
+            n_tot += n
     with open(args.output, "w") as f:
         f.write("\n".join(out) + "\n")
     print("%d lines written to %s" % (n_tot, args.output))
