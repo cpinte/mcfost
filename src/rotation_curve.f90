@@ -172,11 +172,7 @@ contains
     endif
 
     ! v_star^2, v_P^2, v_sg^2 [m^2/s^2] and v_phi [m/s]
-    if (l3D) then
-       call cfitsWrite(trim(filename), out(:,jmin:nz,:), [n_rad,nz-jmin+1,4])
-    else
-       call cfitsWrite(trim(filename), out, [n_rad,nz,4])
-    endif
+    call cfitsWrite(trim(filename), out, [n_rad,nz-jmin+1,4]) ! 3D: 2nz+1 rows, the middle one empty
 
     deallocate(R2d, z2d, n2d, vP2, vsg2, out)
 

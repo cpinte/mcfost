@@ -24,7 +24,7 @@ module density
   real(kind=dp), dimension(:), allocatable :: gas_density, gas_mass ! n_rad, nz, n_az, Units: part.m-3 and g : H2
   real(kind=dp), dimension(:,:), allocatable :: gas_density_midplane   ! gas_density gives the midplane density for j=0
   real(kind=dp), dimension(:,:), allocatable :: Surface_density
-  ! Gas pressure / k of each zone (-pressure_support, parametric discs), part.m-3 x m2.s-2:
+  ! Gas pressure / (mu m_H) of each zone (-pressure_support, parametric discs), part.m-3 x m2.s-2:
   ! n_k c_s,k^2 with c_s,k = H_k Omega_K (vertically isothermal, consistent with the scale height)
   real(kind=dp), dimension(:,:), allocatable :: gas_pressure_zone ! n_cells, n_zones
 
