@@ -18,6 +18,12 @@ env:
   MCFOST_AUTO_UPDATE: "0"
   SKIP_HDF5: no
 
+# A new commit on a pull request cancels the run of the previous one. Each run on main,
+# release or manual dispatch has its own group: never cancelled nor held back
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build-and-test:
     # releases of mcfost only (tags v*): the data releases (utils-<version>, test-data) must
@@ -26,31 +32,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-arm, macos-intel, linux]
+        os: [linux]
         compiler: [gfortran, ifort]
         openmp: [yes, no]
         release: [yes, no]
 
         include:
-          # Associate specific os versions with our os tags
           - os: linux
             os-version: ubuntu-22.04
-          - os: macos-intel
-            os-version: macos-15-intel
-          - os: macos-arm
-            os-version: macos-15
-
-          # macos needs null container to avoid loading docker; set linux containers as desired
           - container: null
           - os: linux
             compiler: gfortran
             container: "quay.io/pypa/manylinux_2_28_x86_64"
-
-        exclude:
-          - os: macos-arm
-            compiler: ifort
-          - os: macos-intel
-            compiler: ifort # not compiling on macos13 for now
 
     name: build+test (${{ matrix.os }}, ${{ matrix.compiler }}, openmp=${{ matrix.openmp }}, release=${{ matrix.release }})
     runs-on: ${{ matrix.os-version }}
@@ -82,7 +75,6 @@ jobs:
       - name: test
         uses: ./.github/actions/test
 
-      # Saving the binaries from the macos builds since the runner is the same for both compilers -> might be more consistent
       # Only benchmark+release the 'release' builds, never the 'march=native' builds
       - name: save binary for benchmarking and release
         if: matrix.openmp == 'yes' && matrix.release == 'yes'
@@ -91,8 +83,57 @@ jobs:
           name: mcfost-binary-${{ matrix.os }}-${{ matrix.compiler }}
           path: src/mcfost
 
+  # macOS (gfortran only): runners are limited, so pull requests only test the macos-arm
+  # OpenMP release build; main, releases and manual runs test the full matrix (macos-intel:
+  # not supported by GitHub any more, kept while the runner image exists)
+  build-and-test-macos:
+    if: ${{ github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["macos-arm"]') || fromJSON('["macos-arm", "macos-intel"]') }}
+        compiler: [gfortran]
+        openmp: ${{ github.event_name == 'pull_request' && fromJSON('["yes"]') || fromJSON('["yes", "no"]') }}
+        release: ${{ github.event_name == 'pull_request' && fromJSON('["yes"]') || fromJSON('["yes", "no"]') }}
+
+    name: build+test (${{ matrix.os }}, ${{ matrix.compiler }}, openmp=${{ matrix.openmp }}, release=${{ matrix.release }})
+    runs-on: ${{ matrix.os == 'macos-arm' && 'macos-15' || 'macos-15-intel' }}
+    env:
+      SYSTEM: ${{ matrix.compiler }}
+      HDF5_DIR: /usr/local
+      MCFOST_INSTALL: /usr/local
+      OPENMP: ${{ matrix.openmp }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: git config --global --add safe.directory $PWD
+
+      - name: build and install dependencies
+        uses: ./.github/actions/dependencies
+
+      - name: compile mcfost
+        working-directory: src
+        shell: bash -e {0}
+        run: |
+          make release=${{ matrix.release }} static=yes all
+          make release=${{ matrix.release }} static=yes unit_tests
+
+      - name: test
+        uses: ./.github/actions/test
+
+      # Saving the binaries from the macos builds since the runner is the same for both compilers -> might be more consistent
+      - name: save binary for benchmarking and release
+        if: matrix.openmp == 'yes' && matrix.release == 'yes'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcfost-binary-${{ matrix.os }}-${{ matrix.compiler }}
+          path: src/mcfost
+
   benchmark:
-    needs: build-and-test
+    # macos-intel binary: not built for pull requests
+    needs: [build-and-test, build-and-test-macos]
+    if: ${{ github.event_name != 'pull_request' && (github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')) }}
     strategy:
       matrix:
         compiler: [gfortran]
@@ -120,7 +161,7 @@ jobs:
 
 
   release:
-    needs: build-and-test
+    needs: [build-and-test, build-and-test-macos]
     strategy:
       matrix:
         os: [linux, macos-intel, macos-arm]

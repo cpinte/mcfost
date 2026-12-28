@@ -45,7 +45,7 @@ module molecular_emission
   real, dimension(:), allocatable :: v_turb2, dv_line ! n_cells, v_turb2 is (v_turb in m/s)**2
 
   logical :: lvturb_in_cs
-  real ::  vitesse_turb, dv, dnu, v_syst
+  real ::  vitesse_turb, dnu, v_syst
   character(len=8) :: v_turb_unit
   integer, parameter :: n_doppler_width = 15
   real(kind=dp), dimension(:), allocatable :: tab_v ! n_speed
