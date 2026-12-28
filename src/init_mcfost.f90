@@ -179,6 +179,7 @@ subroutine set_default_variables()
   linfall = .false.
   lcylindrical_rotation = .false.
   lpressure_support = .false. ; lself_gravity = .false. ; lself_gravity_thin = .false.
+  lpressure_broadening = .false.
   lforce_HG = .false.
   lphase_function_file = .false.
   ltau_surface=.false.
@@ -1387,6 +1388,9 @@ subroutine initialisation_mcfost()
         i_arg = i_arg + 1
         lself_gravity = .true.
         lself_gravity_thin = .false. ! the last of -self_gravity / -self_gravity_thin wins
+     case("-pressure_broadening")
+        i_arg = i_arg + 1
+        lpressure_broadening = .true.
      case("-self_gravity_thin")
         i_arg = i_arg + 1
         lself_gravity = .true.
@@ -2247,6 +2251,8 @@ subroutine display_help()
   write(*,*) "        : -pressure_support : adds the gas pressure gradient to the rotation curve"
   write(*,*) "        : -self_gravity : adds the disc self-gravity to the rotation curve"
   write(*,*) "        : -self_gravity_thin : same, with the disc mass in the midplane (razor-thin disc)"
+  write(*,*) "        : -pressure_broadening : Voigt line profiles in the maps (collisions with H2 and He,"
+  write(*,*) "                               line-shape parameters in pressure_broadening.dat)"
   write(*,*) " "
   write(*,*) " Options related to atomic lines emission"
   !healpix options missing. Waiting finle adaptive scheme.
