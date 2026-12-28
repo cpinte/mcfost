@@ -38,6 +38,9 @@ module parameters
   integer :: settling_type ! 1 = Parametric, 2 = Dubrulle or 3 = Fromang
   integer :: n_iter_physics = 100 ! Maximum iterations for physics loops (e.g. hydrostatic equilibrium)
 
+  ! Rotation curve of the gas (analytic velocity fields): pressure support and self-gravity
+  logical :: lpressure_support = .false., lself_gravity = .false., lself_gravity_thin = .false.
+
   logical :: lRE_LTE, lRE_nLTE, lnRE, lonly_LTE, lonly_nLTE
   logical :: loutput_J, loutput_J_step1, loutput_UV_field, lxJ_abs, lxJ_abs_step1
   logical :: lMRW, lMRW_user ! lMRW_user: -mrw or -no_mrw given (MRW on by default)

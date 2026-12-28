@@ -252,7 +252,7 @@ SOURCES = mcfost_env.f90 parameters.f90 numa.f90 constants.f90 photon_packets.f9
           read_DustEM.f90 Temperature.f90 density.f90 read_opacity.f90 scattering.f90 \
           read_fargo3d.f90 hdf5_utils.f90 read_athena++.f90 \
           readVTK.f90 read_idefix.f90 read_pluto.f90 voigts.f90 \
-          coated_sphere.f90 dust_prop.f90 molecular_emission.f90 PAH.f90 \
+          coated_sphere.f90 dust_prop.f90 molecular_emission.f90 rotation_curve.f90 PAH.f90 \
           read_1d_models.f90 read_spherical_grid.f90 \
           input.f90 benchmarks.f90 atom_type.f90 \
           wavelengths_gas.f90 broad.f90 \
@@ -331,6 +331,13 @@ $(XGBOOST_WRAPPER).o :  $(XGBOOST_WRAPPER).cpp
 
 %.o : %.f90
 	$(FC) $(FFLAGS) -c -DPOINTER_SIZE=8 $< -o $@ $(INCLUDE)
+
+# ifort (2021.8 and 2021.10, -O3) miscompiles rotation_curve.f90: the pressure support term is
+# wrong (right at -O2, -O0, with -unroll0 or -fp-model precise, and with gfortran)
+ifeq ($(SYSTEM), ifort)
+rotation_curve.o : rotation_curve.f90
+	$(FC) $(subst -O3,-O2,$(FFLAGS)) -c -DPOINTER_SIZE=8 $< -o $@ $(INCLUDE)
+endif
 
 io_prodimo.o : sha.f90
 

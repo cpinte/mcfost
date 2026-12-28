@@ -311,3 +311,11 @@ the line maps and in the non-LTE level populations.
 ``-chi_infall <value>``: v_infall/v_kepler
 
 ``-cylindrical_rotation``: forces Keplerian velocity of independent of z
+
+``-pressure_support``: adds the radial pressure gradient of the gas to the rotation curve, v_phi^2 = v_star^2 + (R/rho) dP/dR. In parametric discs, each zone is vertically isothermal with c_s = H Omega_K (H from the scale height and flaring of the zone), so the velocity field is consistent with the density. When the density is hydrostatic (or read from a file), P = rho k T_gas / (mu m_H). Envelopes have no pressure support. Debris zones also use c_s = H Omega_K, although their vertical profile is not Gaussian. A vertically stratified temperature (as in the exoALMA rotation-curve fits) is only accounted for with a hydrostatic density. Off by default.
+
+``-self_gravity``: adds the self-gravity of the gas disc to the rotation curve, v_phi^2 += R dPhi_d/dR. The potential is that of the axisymmetric gas distribution of the grid (azimuthally averaged in 3D), summed over rings, without the thin-disc approximation. Mass beyond the grid is not included. Off by default.
+
+``-self_gravity_thin``: same as ``-self_gravity``, with the mass of each column in the midplane (razor-thin disc, evaluated at the height of each cell), as in Veronesi et al. 2024 (A&A 688, A136) and Longarini et al. 2025 (ApJL 984, L17). Near the midplane, the vertically extended disc gives a self-gravity term lower by O(H/R). On spherical grids, the mass of each column is that at constant spherical radius r (rather than cylindrical radius), an O((H/R)^2) difference for thin discs.
+
+With any of these options, the components of the rotation curve are written in ``data_<molecule>/rotation.fits.gz`` (first molecule only, the velocity field being common to all molecules), with shape (n_rad, nz, 4) (2*nz+1 in 3D, the middle row being empty): v_star^2, v_P^2, v_sg^2 [m^2/s^2] and v_phi [m/s]. v_phi is set to 0 (with a warning) where the pressure gradient exceeds gravity. These options apply to the velocity fields computed by MCFOST, not to velocities read from a file or from SPH particles.
