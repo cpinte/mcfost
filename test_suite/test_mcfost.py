@@ -469,22 +469,32 @@ def test_mol_nlte():
     assert np.all(np.isfinite(lines)) and lines.max() > 0
 
 
-def lamda_with_partners(src, dst, partners):
+def lamda_with_partners(src, dst, partners, T_max=None, T_extra=None):
     # Writes a copy of the LAMDA file src with the rates of its first collision partner
     # given to the partners [(LAMDA id, factor on the rates), ...]
+    # T_max: only the temperatures <= T_max are kept; T_extra: extra temperature column,
+    # with the rates of the last temperature
     lines = open(src, encoding="latin-1").read().splitlines()
     i0 = lines.index("!NUMBER OF COLL PARTNERS")
     b0 = i0 + 2
     b1 = lines.index("!COLLISIONS BETWEEN", b0 + 1)
     block = lines[b0:b1]
     k = block.index("!TRANS + UP + LOW + COLLRATES(cm^3 s^-1)")
+    it = block.index("!COLL TEMPS")
+    temps = [float(t) for t in block[it+1].split()]
+    keep = [i for i, t in enumerate(temps) if T_max is None or t <= T_max]
+    new_temps = [temps[i] for i in keep] + ([T_extra] if T_extra else [])
     out = lines[:i0+1] + [str(len(partners))]
     for pid, factor in partners:
         b = list(block)
         b[1] = "%d test partner" % pid
+        b[it-1] = str(len(new_temps))
+        b[it+1] = " ".join("%.1f" % t for t in new_temps)
         for j in range(k + 1, len(b)):
             w = b[j].split()
-            b[j] = " ".join(w[:3] + ["%.7e" % (float(v) * factor) for v in w[3:]])
+            r = [float(w[3+i]) * factor for i in keep]
+            r += [r[-1]] if T_extra else []
+            b[j] = " ".join(w[:3] + ["%.7e" % v for v in r])
         out += b
     open(dst, "w").write("\n".join(out) + "\n")
 
@@ -494,7 +504,11 @@ def test_collision_partners():
     # gas density, i.e. k_pH2 + k_oH2 instead of f_p k_pH2 + f_o k_oH2 for files with para-
     # and ortho-H2. The same rates k given to (i) H2, (ii) p-H2 and o-H2, (iii) He with k / x_He
     # (n_He = x_He n_H2), (iv) H2 and electrons (no density: ignored) must give the same
-    # populations. A file with electrons only stops in NLTE
+    # populations. A file with electrons only stops in NLTE.
+    # Above the highest tabulated temperature, the rates are kept constant (they were linearly
+    # extrapolated, and became negative for some molecules): rates tabulated up to 100 K must
+    # give the same populations as the same table with an extra column at 1e5 K repeating the
+    # 100 K rates
     if not compute_models:
         pytest.skip("Only run when computing models")
     root_dir = "collision_partners"
@@ -504,15 +518,18 @@ def test_collision_partners():
     x_He = (2.3 - 2) / (4 - 2.3)
     cases = {"h2": [(1, 1.0)], "op": [(2, 1.0), (3, 1.0)], "he": [(6, 1 / x_He)],
              "h2e": [(1, 1.0), (4, 1.0)], "e": [(4, 1.0)]}
-    for name, partners in cases.items():
-        lamda_with_partners(src, root_dir+"/co_"+name+".dat", partners)
+    tables = {name: dict(partners=p) for name, p in cases.items()}
+    tables["cut"] = dict(partners=[(1, 1.0)], T_max=100.0)
+    tables["cut_flat"] = dict(partners=[(1, 1.0)], T_max=100.0, T_extra=1.0e5)
+    for name, table in tables.items():
+        lamda_with_partners(src, root_dir+"/co_"+name+".dat", **table)
         make_para("test_data/ref3.0/ref3.0.para", root_dir+"/"+name+".para",
                   {"n_rad (log distribution)": set_first_values("20 10 1 4"),
                    "lpop, laccurate_pop, LTE": set_first_values("T F F"),
                    "molecular data filename": set_first_value("co_"+name+".dat")})
 
     run_mcfost("h2.para", "h2", "-mol -no_SED", cwd=root_dir, timeout=300)
-    for name in ["op", "he", "h2e", "e"]:
+    for name in ["op", "he", "h2e", "e", "cut", "cut_flat"]:
         os.makedirs(root_dir+"/"+name+"/data_th")
         shutil.copy(root_dir+"/h2/data_th/Temperature.fits.gz", root_dir+"/"+name+"/data_th")
 
@@ -531,6 +548,14 @@ def test_collision_partners():
             assert "no density for collision partner e-" in stdout
         rel = abs(pop(name)[:7][ok] / ref[ok] - 1)
         assert rel.max() < 1e-5, f"{name}: populations differ from H2 by up to {rel.max()}"
+
+    stdout = run_mcfost("cut.para", "cut", "-mol -no_T", cwd=root_dir, timeout=300)
+    assert "kept constant above 100.0 K" in stdout
+    run_mcfost("cut_flat.para", "cut_flat", "-mol -no_T", cwd=root_dir, timeout=300)
+    cut = pop("cut")[:7]
+    rel = abs(pop("cut_flat")[:7][ok] / cut[ok] - 1)
+    assert rel.max() < 1e-5, f"rates above the table: populations differ by up to {rel.max()}"
+    assert abs(cut[ok] / ref[ok] - 1).max() > 1e-3   # the cut affects the populations
 
 
 @pytest.mark.parametrize("model_name", ["ref3.0", "ref4.1_multi"])

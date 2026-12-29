@@ -117,10 +117,13 @@ real function tau_collision(temperature, iPart, iTrans)
   real :: frac
   integer :: k, kmin, kmax
 
-  if (nCollTemps(iPart) == 1) then ! Pas d'interpolation
+  if (nCollTemps(iPart) == 1) then ! no interpolation
      tau_collision = collRates(iPart, iTrans, 1)
-  else if (temperature < collTemps(iPart,1)) then ! cubic extrapolation
+  else if (temperature < collTemps(iPart,1)) then ! extrapolation in sqrt(T) (thermal velocity)
      tau_collision = collRates(iPart, iTrans, 1) * sqrt(temperature/collTemps(iPart,1))
+  else if (temperature >= collTemps(iPart,nCollTemps(iPart))) then
+     ! constant above the table, as RADEX: linear extrapolation gives negative rates
+     tau_collision = collRates(iPart, iTrans, nCollTemps(iPart))
   else ! linear interpolation
      ! dichotomie
      kmin=1
@@ -445,6 +448,30 @@ subroutine equilibre_LTE_mol(imol)
 end subroutine equilibre_LTE_mol
 
 !********************************************************************
+
+subroutine check_collision_temperatures()
+  ! Warns when the kinetic temperature exceeds the temperature range of the collision rates
+  ! (rates kept at their value at the highest tabulated temperature)
+
+  real :: Tmax
+  integer :: iPart
+  character(len=16) :: s1, s2
+
+  Tmax = maxval(Tcin, mask=lcompute_molRT)
+  do iPart = 1, nCollPart
+     if (nCollTemps(iPart) < 2) cycle
+     if (Tmax > collTemps(iPart,nCollTemps(iPart))) then
+        write(s1,'(f10.1)') Tmax ; write(s2,'(f10.1)') collTemps(iPart,nCollTemps(iPart))
+        call warning("Tkin up to "//trim(adjustl(s1))//" K: collision rates with "// &
+             trim(coll_partner_name(collPartner(iPart)))//" kept constant above "//trim(adjustl(s2))//" K")
+     endif
+  enddo
+
+  return
+
+end subroutine check_collision_temperatures
+
+!***********************************************************
 
 subroutine collision_partner_densities(icell, n_coll)
   ! Number density [cm^-3] of each collision partner of the molecular file.

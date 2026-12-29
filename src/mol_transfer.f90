@@ -240,6 +240,7 @@ subroutine NLTE_mol_line_transfer(imol)
 
   if (n_level_comp < 2) call error("n_level_comp must be > 2")
   write(*,*) "NLTE line transfer on", n_level_comp, "levels"
+  call check_collision_temperatures()
 
   etape_start=1
   if (lprecise_pop) then

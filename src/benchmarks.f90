@@ -55,7 +55,7 @@ subroutine readMolecule_benchmark1()
   nLevels = 2
   nTrans_tot  = 1
 
-  allocate(Level_energy(nLevels),stat_weight_g(nLevels),j_qnb(nLevels))
+  allocate(Level_energy(nLevels),stat_weight_g(nLevels),j_qnb(nLevels),v_qnb(nLevels))
   allocate(Aul(1:nTrans_tot),fAul(nTrans_tot))
   allocate(Bul(1:nTrans_tot),fBul(nTrans_tot))
   allocate(Blu(1:nTrans_tot),fBlu(nTrans_tot))
@@ -137,7 +137,7 @@ subroutine readMolecule_benchmark2()
 
   allocate(Level_energy(1:nLevels))
   allocate(stat_weight_g(1:nLevels))
-  allocate(j_qnb(1:nLevels))
+  allocate(j_qnb(1:nLevels),v_qnb(1:nLevels))
 
   allocate(Aul(nTrans_tot),fAul(nTrans_tot))
   allocate(Bul(nTrans_tot),fBul(nTrans_tot))
