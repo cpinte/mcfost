@@ -912,8 +912,8 @@ subroutine dealloc_emission_mol()
   call deallocate_stellar_spectra()
 
   deallocate(Level_energy,stat_weight_g,j_qnb,v_qnb,Aul,fAul,Bul,fBul,Blu,fBlu,transfreq, &
-       itransUpper,itransLower,nCollTrans,nCollTemps,collTemps,collBetween, &
-       iCollUpper,iCollLower)
+       itransUpper,itransLower,nCollTrans,nCollTemps,collTemps,collBetween,collPartner, &
+       iCollUpper,iCollLower,collRates)
 
   deallocate(kappa_mol_o_freq, emissivite_mol_o_freq, tab_nLevel, &
        tab_v, stars_map, tab_Cmb_mol)

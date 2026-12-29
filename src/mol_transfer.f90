@@ -60,6 +60,10 @@ subroutine mol_line_transfer()
   lscatt_ray_tracing = .false. ! tmp : scatt ray-tracing has no sense yet for mol emssion
   call init_directions_ray_tracing() ! TODO : can be done later
 
+  ! Benchmarks give n(H2) in gas_density
+  lgas_density_is_nH2 = lbenchmark_vanzadelhoff1 .or. lbenchmark_vanzadelhoff2 .or. &
+       lbenchmark_water1 .or. lbenchmark_water2 .or. lbenchmark_water3
+
   do imol=1,n_molecules
      if (lbenchmark_vanzadelhoff1) then
         call readmolecule_benchmark1()

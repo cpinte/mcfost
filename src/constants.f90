@@ -36,6 +36,8 @@ module constants
   real(kind=dp), parameter :: mH = 1.007825032231_dp * amu   ! H atom mass [g], 1H atomic mass (AME 2020)
   real, parameter :: mu = 2.3                          ! [mH] 2.3 following Walker 2004
   real, parameter :: mu_mH = mu * mH                   ! mean molecular weight [g]
+  ! gas_density counts particles of mean mass mu mH (H2 + He): n_He / n_H2 = (mu-2)/(4-mu)
+  real(kind=dp), parameter :: x_He = (mu - 2.0_dp) / (4.0_dp - mu)
   real, parameter :: T_Cmb = 2.72548                   ! CMB temperature [K], Fixsen 2009, ApJ 707, 916
 
   real(kind=dp), parameter ::  e_ion_hmin = 0.754 * electron_charge !Ionization energy (affinity) Hmin in [J]

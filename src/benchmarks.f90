@@ -90,14 +90,15 @@ subroutine readMolecule_benchmark1()
   allocate(nCollTrans(1:nCollPart))
   allocate(nCollTemps(1:nCollPart))
   allocate(collTemps(1:nCollPart, 1:20))
-  allocate(collBetween(1:nCollPart))
+  allocate(collBetween(1:nCollPart), collPartner(1:nCollPart))
+  collBetween(1) = "1 H2" ; collPartner(1) = coll_H2
 
   nCollTrans(1) = 1
   nCollTemps(1) = 1
 
   collTemps = 1.0_dp
 
-  allocate(collRates(1:nCollPart, 1:nCollTrans(1), 1:nCollTemps(1))) ! TODO: use pointers instead of this ugly approach
+  allocate(collRates(1:nCollPart, 1:nCollTrans(1), 1:nCollTemps(1)))
   allocate(iCollUpper(1:nCollPart, 1:nCollTrans(1)))
   allocate(iCollLower(1:nCollPart, 1:nCollTrans(1)))
   collRates(1,1,1) = Kul
@@ -177,6 +178,8 @@ subroutine readMolecule_benchmark2()
 
   allocate(nCollTrans(1:nCollPart))
   allocate(nCollTemps(1:nCollPart))
+  allocate(collBetween(1:nCollPart), collPartner(1:nCollPart))
+  collBetween(1) = "1 H2" ; collPartner(1) = coll_H2
 
   allocate(collTemps(1:nCollPart, 1:4))
 
