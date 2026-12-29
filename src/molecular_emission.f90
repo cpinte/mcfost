@@ -460,6 +460,11 @@ subroutine check_collision_temperatures()
   Tmax = maxval(Tcin, mask=lcompute_molRT)
   do iPart = 1, nCollPart
      if (nCollTemps(iPart) < 2) cycle
+     select case(collPartner(iPart))
+     case(coll_H2, coll_pH2, coll_oH2, coll_He)
+     case default
+        cycle ! partner ignored (no density)
+     end select
      if (Tmax > collTemps(iPart,nCollTemps(iPart))) then
         write(s1,'(f10.1)') Tmax ; write(s2,'(f10.1)') collTemps(iPart,nCollTemps(iPart))
         call warning("Tkin up to "//trim(adjustl(s1))//" K: collision rates with "// &
