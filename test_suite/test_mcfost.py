@@ -469,6 +469,70 @@ def test_mol_nlte():
     assert np.all(np.isfinite(lines)) and lines.max() > 0
 
 
+def lamda_with_partners(src, dst, partners):
+    # Writes a copy of the LAMDA file src with the rates of its first collision partner
+    # given to the partners [(LAMDA id, factor on the rates), ...]
+    lines = open(src, encoding="latin-1").read().splitlines()
+    i0 = lines.index("!NUMBER OF COLL PARTNERS")
+    b0 = i0 + 2
+    b1 = lines.index("!COLLISIONS BETWEEN", b0 + 1)
+    block = lines[b0:b1]
+    k = block.index("!TRANS + UP + LOW + COLLRATES(cm^3 s^-1)")
+    out = lines[:i0+1] + [str(len(partners))]
+    for pid, factor in partners:
+        b = list(block)
+        b[1] = "%d test partner" % pid
+        for j in range(k + 1, len(b)):
+            w = b[j].split()
+            b[j] = " ".join(w[:3] + ["%.7e" % (float(v) * factor) for v in w[3:]])
+        out += b
+    open(dst, "w").write("\n".join(out) + "\n")
+
+
+def test_collision_partners():
+    # NLTE collision rates per partner (LAMDA ids): every partner used to be given the full
+    # gas density, i.e. k_pH2 + k_oH2 instead of f_p k_pH2 + f_o k_oH2 for files with para-
+    # and ortho-H2. The same rates k given to (i) H2, (ii) p-H2 and o-H2, (iii) He with k / x_He
+    # (n_He = x_He n_H2), (iv) H2 and electrons (no density: ignored) must give the same
+    # populations. A file with electrons only stops in NLTE
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "collision_partners"
+    clean_results(root_dir)
+    os.makedirs(root_dir)
+    src = os.path.join(os.environ.get("MCFOST_UTILS", os.path.join("..", "utils")), "Molecules", "co@xpol.dat")
+    x_He = (2.3 - 2) / (4 - 2.3)
+    cases = {"h2": [(1, 1.0)], "op": [(2, 1.0), (3, 1.0)], "he": [(6, 1 / x_He)],
+             "h2e": [(1, 1.0), (4, 1.0)], "e": [(4, 1.0)]}
+    for name, partners in cases.items():
+        lamda_with_partners(src, root_dir+"/co_"+name+".dat", partners)
+        make_para("test_data/ref3.0/ref3.0.para", root_dir+"/"+name+".para",
+                  {"n_rad (log distribution)": set_first_values("20 10 1 4"),
+                   "lpop, laccurate_pop, LTE": set_first_values("T F F"),
+                   "molecular data filename": set_first_value("co_"+name+".dat")})
+
+    run_mcfost("h2.para", "h2", "-mol -no_SED", cwd=root_dir, timeout=300)
+    for name in ["op", "he", "h2e", "e"]:
+        os.makedirs(root_dir+"/"+name+"/data_th")
+        shutil.copy(root_dir+"/h2/data_th/Temperature.fits.gz", root_dir+"/"+name+"/data_th")
+
+    result = subprocess.run((os.path.abspath(_mcfost_bin)+" e.para -root_dir e -mol -no_T").split(),
+                            capture_output=True, text=True, cwd=root_dir, timeout=300)
+    assert result.returncode != 0 and "no collision partner with a known density" in result.stdout
+
+    def pop(name):
+        return fits.getdata(root_dir+"/"+name+"/data_CO/populations_step2.fits.gz").astype(float)
+
+    ref = pop("h2")[:7]   # levels up to level_max + 1
+    ok = ref > 1e-8 * ref.sum(axis=0)
+    for name in ["op", "he", "h2e"]:
+        stdout = run_mcfost(name+".para", name, "-mol -no_T", cwd=root_dir, timeout=300)
+        if name == "h2e":
+            assert "no density for collision partner e-" in stdout
+        rel = abs(pop(name)[:7][ok] / ref[ok] - 1)
+        assert rel.max() < 1e-5, f"{name}: populations differ from H2 by up to {rel.max()}"
+
+
 @pytest.mark.parametrize("model_name", ["ref3.0", "ref4.1_multi"])
 def test_mol_dust_scattering(model_name):
     # Dust scattered continuum in the line maps (default, -no_mol_dust_scatt to remove it):
