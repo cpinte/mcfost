@@ -162,7 +162,9 @@ subroutine readmolecule(imol)
      read(1,'(a)') collBetween(iPart)
      read(collBetween(iPart),*,iostat=ios) collPartner(iPart)
      if ((ios /= 0) .or. (collPartner(iPart) < 1) .or. (collPartner(iPart) > size(coll_partner_name))) then
-        call error("unknown collision partner (LAMDA id 1 to 7 expected): "//trim(collBetween(iPart)))
+        ! collision rates are not used in LTE
+        if (.not.lmol_LTE) call error("unknown collision partner (LAMDA id 1 to 7 expected): "//trim(collBetween(iPart)))
+        collPartner(iPart) = 0
      endif
 
      read(1,*) junk
