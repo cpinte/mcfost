@@ -151,7 +151,8 @@ contains
              write(*,'(a,f12.6,a)') "  nu =", f, " GHz: no He term (line not in "//pb_filename//")"
           else ! HITRAN He term only
              gHe(it) = gHe_file(k) ; nexpHe(it) = nHe_file(k)
-             write(*,'(a,f12.6,a,2f8.4)') "  nu =", f, " GHz: He from HITRAN: gamma_He, n_He =", gHe(it), nexpHe(it)
+             write(*,'(a,f12.6,a,f12.6,a,2f8.4)') "  nu =", f, " GHz: He from HITRAN (line at", f_file(k), &
+                  " GHz): gamma_He, n_He =", gHe(it), nexpHe(it)
           endif
        else
           if (k == 0) then
@@ -159,8 +160,8 @@ contains
              call error("-pressure_broadening: no line-shape parameters for this transition in "//pb_filename)
           endif
           gH2(it) = gH2_file(k) ; nexpH2(it) = nH2_file(k) ; gHe(it) = gHe_file(k) ; nexpHe(it) = nHe_file(k)
-          write(*,'(a,f12.6,a,4f8.4)') "  nu =", f, " GHz: gamma_H2, n_H2, gamma_He, n_He =", &
-               gH2(it), nexpH2(it), gHe(it), nexpHe(it)
+          write(*,'(a,f12.6,a,f12.6,a,4f8.4)') "  nu =", f, " GHz (line at", f_file(k), &
+               " GHz): gamma_H2, n_H2, gamma_He, n_He =", gH2(it), nexpH2(it), gHe(it), nexpHe(it)
        endif
     enddo
 
