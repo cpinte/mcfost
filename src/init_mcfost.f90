@@ -180,6 +180,7 @@ subroutine set_default_variables()
   lcylindrical_rotation = .false.
   lpressure_support = .false. ; lself_gravity = .false. ; lself_gravity_thin = .false.
   lpressure_broadening = .false.
+  lpressure_broadening_lamda = .false.
   lforce_HG = .false.
   lphase_function_file = .false.
   ltau_surface=.false.
@@ -1391,6 +1392,11 @@ subroutine initialisation_mcfost()
      case("-pressure_broadening")
         i_arg = i_arg + 1
         lpressure_broadening = .true.
+        lpressure_broadening_lamda = .false. ! the last of -pressure_broadening(_lamda) wins
+     case("-pressure_broadening_lamda")
+        i_arg = i_arg + 1
+        lpressure_broadening = .true.
+        lpressure_broadening_lamda = .true.
      case("-self_gravity_thin")
         i_arg = i_arg + 1
         lself_gravity = .true.
@@ -2253,6 +2259,8 @@ subroutine display_help()
   write(*,*) "        : -self_gravity_thin : same, with the disc mass in the midplane (razor-thin disc)"
   write(*,*) "        : -pressure_broadening : Voigt line profiles in the maps (collisions with H2 and He,"
   write(*,*) "                               line-shape parameters in pressure_broadening.dat)"
+  write(*,*) "        : -pressure_broadening_lamda : same, with widths from the inelastic collision"
+  write(*,*) "                               rates of the molecular file (He from HITRAN if missing)"
   write(*,*) " "
   write(*,*) " Options related to atomic lines emission"
   !healpix options missing. Waiting finle adaptive scheme.
