@@ -199,7 +199,7 @@ contains
                 iu = iCollUpper(iPart,i) ; il = iCollLower(iPart,i)
                 if (.not.(lneeded(iu) .or. lneeded(il))) cycle
                 k_ul = tau_collision(real(T), iPart, i) * n_coll(iPart)
-                R_out(iu) = R_out(iu) + k_ul
+                if (lneeded(iu)) R_out(iu) = R_out(iu) + k_ul
                 if (lneeded(il)) R_out(il) = R_out(il) + k_ul * stat_weight_g(iu)/stat_weight_g(il) &
                      * exp(-abs(Level_energy(iu)-Level_energy(il)) * ev_to_J / (kb*T))
              enddo
