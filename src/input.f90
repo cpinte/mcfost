@@ -160,6 +160,7 @@ subroutine readmolecule(imol)
   do iPart = 1, nCollPart
      read(1,*) junk
      read(1,'(a)') collBetween(iPart)
+     collPartner(iPart) = 0 ! left unchanged by a list-directed read of an empty value or "/"
      read(collBetween(iPart),*,iostat=ios) collPartner(iPart)
      if ((ios /= 0) .or. (collPartner(iPart) < 1) .or. (collPartner(iPart) > size(coll_partner_name))) then
         ! collision rates are not used in LTE
