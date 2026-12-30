@@ -56,7 +56,7 @@ contains
     real(kind=dp), dimension(:), allocatable :: gH2, nexpH2, gHe, nexpHe, nu0
     character(len=512) :: dir, line
     integer :: ios, n, i, it, iTrans, icell, nTrans_rt, k, n_exact
-    real(kind=dp) :: x_He, n_part, n_H2, n_He, T, p_H2, p_He, Gamma_nu, Gamma_v, f
+    real(kind=dp) :: n_part, n_H2, n_He, T, p_H2, p_He, Gamma_nu, Gamma_v, f
 
     nTrans_rt = mol(imol)%nTrans_raytracing
 
@@ -112,9 +112,6 @@ contains
        write(*,'(a,f12.6,a,4f8.4)') "  nu =", f, " GHz: gamma_H2, n_H2, gamma_He, n_He =", &
             gH2(it), nexpH2(it), gHe(it), nexpHe(it)
     enddo
-
-    ! gas_density: particles of mean mass mu m_H (H2 + He): n_He / n_H2 = (mu-2)/(4-mu)
-    x_He = (mu - 2.0_dp) / (4.0_dp - mu)
 
     if (allocated(pb_a)) deallocate(pb_a, pb_amax)
     allocate(pb_a(nTrans_rt,n_cells), pb_amax(n_cells))

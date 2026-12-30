@@ -61,14 +61,20 @@ subroutine readmolecule(imol)
   use utils, only : split_line
 
   integer, intent(in) :: imol
-  integer, parameter :: nCollTemp_max = 50
+
+  type coll_partner_t
+     real, dimension(:), allocatable :: temps
+     real, dimension(:,:), allocatable :: rates ! nTrans, nTemps
+     integer, dimension(:), allocatable :: up, low
+  end type coll_partner_t
+  type(coll_partner_t), dimension(:), allocatable :: part
+  integer :: n_known, n_trans_max, n_temps_max
 
   character(len=512) :: filename, dir
   character(len=80) :: junk, line
   character(len=20)  :: tokens(10)
   integer :: i, j, iLow, iUp, iPart, ios, numtokens
   real :: a, freq, eu, molecularWeight
-  real, dimension(nCollTemp_max) :: collrates_tmp, colltemps_tmp
 
   write(*,*) ""
   write(*,*) "-------------------------------------------------------"
@@ -148,15 +154,19 @@ subroutine readmolecule(imol)
   read(1,*) junk
   read(1,*) nCollPart
 
-  allocate(nCollTrans(1:nCollPart))
-  allocate(nCollTemps(1:nCollPart))
-  allocate(collTemps(1:nCollPart, 1:nCollTemp_max))
-  allocate(collBetween(1:nCollPart))
-
+  ! Partners read first: the rate arrays are sized from the largest partner
+  allocate(nCollTrans(nCollPart), nCollTemps(nCollPart), collBetween(nCollPart), collPartner(nCollPart))
+  allocate(part(nCollPart))
   do iPart = 1, nCollPart
-
      read(1,*) junk
-     read(1,*) collBetween(iPart)
+     read(1,'(a)') collBetween(iPart)
+     collPartner(iPart) = 0 ! left unchanged by a list-directed read of an empty value or "/"
+     read(collBetween(iPart),*,iostat=ios) collPartner(iPart)
+     if ((ios /= 0) .or. (collPartner(iPart) < 1) .or. (collPartner(iPart) > size(coll_partner_name))) then
+        ! collision rates are not used in LTE
+        if (.not.lmol_LTE) call error("unknown collision partner (LAMDA id 1 to 7 expected): "//trim(collBetween(iPart)))
+        collPartner(iPart) = 0
+     endif
 
      read(1,*) junk
      read(1,*) nCollTrans(iPart)
@@ -164,24 +174,44 @@ subroutine readmolecule(imol)
      read(1,*) junk
      read(1,*) nCollTemps(iPart)
 
-
+     allocate(part(iPart)%temps(nCollTemps(iPart)), part(iPart)%rates(nCollTrans(iPart),nCollTemps(iPart)), &
+          part(iPart)%up(nCollTrans(iPart)), part(iPart)%low(nCollTrans(iPart)))
      read(1,*) junk
-     read(1,*) collTemps_tmp(1:nCollTemps(ipart))
-     collTemps(iPart,1:nCollTemps(ipart)) = colltemps_tmp(1:nCollTemps(ipart))
-
-     if (iPart == 1) then
-        allocate(collRates(1:nCollPart, 1:nCollTrans(iPart) + 50, 1:nCollTemps(ipart) + 50)) ! TODO : passage par des pointeurs, c'est crade
-        allocate(iCollUpper(1:nCollPart, 1:nCollTrans(iPart) + 50))
-        allocate(iCollLower(1:nCollPart, 1:nCollTrans(iPart) + 50))
-        collRates = 0.d0
-     endif
+     read(1,*) part(iPart)%temps(:)
 
      read(1,*) junk
      do j = 1, nCollTrans(iPart)
-        read(1,*) i, iCollUpper(ipart,j),  iCollLower(ipart,j), collRates_tmp(1:nCollTemps(iPart))
-        collRates(iPart, j, 1:nCollTemps(iPart)) = collRates_tmp(1:nCollTemps(iPart))
+        read(1,*) i, part(iPart)%up(j), part(iPart)%low(j), part(iPart)%rates(j,:)
      enddo
   enddo
+
+  ! max(0, .): maxval of an empty array (no collision partner) is the most negative integer
+  n_trans_max = max(0, maxval(nCollTrans)) ; n_temps_max = max(0, maxval(nCollTemps))
+  allocate(collTemps(nCollPart, n_temps_max))
+  allocate(collRates(nCollPart, n_trans_max, n_temps_max))
+  allocate(iCollUpper(nCollPart, n_trans_max), iCollLower(nCollPart, n_trans_max))
+  collTemps = 0.0 ; collRates = 0.0 ; iCollUpper = 0 ; iCollLower = 0
+  n_known = 0
+  do iPart = 1, nCollPart
+     collTemps(iPart,1:nCollTemps(iPart)) = part(iPart)%temps(:)
+     collRates(iPart,1:nCollTrans(iPart),1:nCollTemps(iPart)) = part(iPart)%rates(:,:)
+     iCollUpper(iPart,1:nCollTrans(iPart)) = part(iPart)%up(:)
+     iCollLower(iPart,1:nCollTrans(iPart)) = part(iPart)%low(:)
+
+     select case(collPartner(iPart))
+     case(coll_H2, coll_pH2, coll_oH2, coll_He)
+        n_known = n_known + 1
+        if (.not.lmol_LTE) write(*,*) "Collision partner ", trim(coll_partner_name(collPartner(iPart)))
+     case default
+        if (.not.lmol_LTE) call warning("no density for collision partner "// &
+             trim(coll_partner_name(collPartner(iPart)))//": collisions ignored")
+     end select
+  enddo
+  deallocate(part)
+
+  if ((n_known == 0) .and. (.not.lmol_LTE)) then
+     call error("no collision partner with a known density (H2, p-H2, o-H2, He) in "//trim(filename))
+  endif
 
   close(unit=1)
 

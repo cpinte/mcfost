@@ -30,14 +30,22 @@ module molecular_emission
   integer, dimension(:), allocatable :: nCollTrans, nCollTemps
   real, dimension(:,:), allocatable :: collTemps
 
-  integer, dimension(:,:), pointer :: iCollUpper, iCollLower
-  real, dimension(:,:,:), pointer :: collRates
+  integer, dimension(:,:), allocatable :: iCollUpper, iCollLower
+  real, dimension(:,:,:), allocatable :: collRates
+
+  ! Collision partners: LAMDA identifiers (Schoier et al. 2005)
+  integer, dimension(:), allocatable :: collPartner
+  integer, parameter :: coll_H2 = 1, coll_pH2 = 2, coll_oH2 = 3, coll_e = 4, coll_H = 5, coll_He = 6, coll_Hp = 7
+  character(len=4), dimension(7), parameter :: coll_partner_name = &
+       ["H2  ", "p-H2", "o-H2", "e-  ", "H   ", "He  ", "H+  "]
+  ! Benchmarks: gas_density is n(H2) instead of the number of particles of mean mass mu mH
+  logical :: lgas_density_is_nH2 = .false.
 
   real, dimension(:), allocatable :: Tcin ! Kinetic temperature
   real :: correct_Tgas
   logical :: lcorrect_Tgas
 
-  real :: nH2, masse_mol ! masse_mol is the mass of the current molecule
+  real :: masse_mol ! masse_mol is the mass of the current molecule
   real(kind=dp), dimension(:,:), allocatable :: kappa_mol_o_freq, kappa_mol_o_freq2 ! n_cells, nTrans
   real(kind=dp), dimension(:,:), allocatable :: emissivite_mol_o_freq,  emissivite_mol_o_freq2 ! n_cells, nTrans
   real, dimension(:,:), allocatable :: tab_nLevel, tab_nLevel2 ! n_cells, nLevels
@@ -109,10 +117,13 @@ real function tau_collision(temperature, iPart, iTrans)
   real :: frac
   integer :: k, kmin, kmax
 
-  if (nCollTemps(iPart) == 1) then ! Pas d'interpolation
+  if (nCollTemps(iPart) == 1) then ! no interpolation
      tau_collision = collRates(iPart, iTrans, 1)
-  else if (temperature < collTemps(iPart,1)) then ! cubic extrapolation
+  else if (temperature < collTemps(iPart,1)) then ! extrapolation in sqrt(T) (thermal velocity)
      tau_collision = collRates(iPart, iTrans, 1) * sqrt(temperature/collTemps(iPart,1))
+  else if (temperature >= collTemps(iPart,nCollTemps(iPart))) then
+     ! constant above the table, as RADEX: linear extrapolation gives negative rates
+     tau_collision = collRates(iPart, iTrans, nCollTemps(iPart))
   else ! linear interpolation
      ! dichotomie
      kmin=1
@@ -438,6 +449,76 @@ end subroutine equilibre_LTE_mol
 
 !********************************************************************
 
+subroutine check_collision_temperatures()
+  ! Warns when the kinetic temperature exceeds the temperature range of the collision rates
+  ! (rates kept at their value at the highest tabulated temperature)
+
+  real :: Tmax
+  integer :: iPart
+  character(len=16) :: s1, s2
+
+  Tmax = maxval(Tcin, mask=lcompute_molRT)
+  do iPart = 1, nCollPart
+     if (nCollTemps(iPart) < 2) cycle
+     select case(collPartner(iPart))
+     case(coll_H2, coll_pH2, coll_oH2, coll_He)
+     case default
+        cycle ! partner ignored (no density)
+     end select
+     if (Tmax > collTemps(iPart,nCollTemps(iPart))) then
+        write(s1,'(f10.1)') Tmax ; write(s2,'(f10.1)') collTemps(iPart,nCollTemps(iPart))
+        call warning("Tkin up to "//trim(adjustl(s1))//" K: collision rates with "// &
+             trim(coll_partner_name(collPartner(iPart)))//" kept constant above "//trim(adjustl(s2))//" K")
+     endif
+  enddo
+
+  return
+
+end subroutine check_collision_temperatures
+
+!***********************************************************
+
+subroutine collision_partner_densities(icell, n_coll)
+  ! Number density [cm^-3] of each collision partner of the molecular file.
+  ! gas_density counts particles of mean mass mu mH: n_H2 = n / (1 + x_He), n_He = x_He n_H2
+  ! (as in the pressure broadening). Thermal H2 ortho-to-para ratio at the kinetic temperature,
+  ! as in RADEX (van der Tak et al. 2007): min(3, 9 exp(-170.6/T)).
+  ! Partners without a density in MCFOST (e-, H, H+) get 0 (warning when reading the file).
+
+  integer, intent(in) :: icell
+  real(kind=dp), dimension(nCollPart), intent(out) :: n_coll
+
+  real(kind=dp) :: n_H2, opr
+  integer :: iPart
+
+  if (lgas_density_is_nH2) then
+     n_H2 = gas_density(icell) * cm_to_m**3
+  else
+     n_H2 = gas_density(icell) * cm_to_m**3 / (1.0_dp + x_He)
+  endif
+  opr = min(3.0_dp, 9.0_dp * exp(-170.6_dp / max(Tcin(icell), tiny_real)))
+
+  do iPart = 1, nCollPart
+     select case(collPartner(iPart))
+     case(coll_H2)
+        n_coll(iPart) = n_H2
+     case(coll_pH2)
+        n_coll(iPart) = n_H2 / (1.0_dp + opr)
+     case(coll_oH2)
+        n_coll(iPart) = n_H2 * opr / (1.0_dp + opr)
+     case(coll_He)
+        n_coll(iPart) = x_He * n_H2
+     case default
+        n_coll(iPart) = 0.0_dp
+     end select
+  enddo
+
+  return
+
+end subroutine collision_partner_densities
+
+!***********************************************************
+
 subroutine equilibre_rad_mol_loc(id,icell)
   ! Computes the populations on the different levels using
   ! radiative and collisional equilibrium
@@ -451,6 +532,7 @@ subroutine equilibre_rad_mol_loc(id,icell)
   integer, intent(in) :: id, icell
 
   real :: Temp
+  real(kind=dp), dimension(nCollPart) :: n_coll
   real(kind=dp), dimension(nLevels,nLevels) :: A, C
   real(kind=dp), dimension(nLevels) :: B
   real(kind=dp), dimension(nLevels) :: cTot
@@ -467,16 +549,17 @@ subroutine equilibre_rad_mol_loc(id,icell)
 
   ! Collisional excitation/de-excitation matrix
   Temp = Tcin(icell)
-  nH2 = gas_density(icell) * cm_to_m**3
+  call collision_partner_densities(icell, n_coll)
 
   C = 0._dp
   do iPart = 1, nCollPart
+     if (n_coll(iPart) <= 0.0_dp) cycle
      do iTrans = 1, nCollTrans(iPart)
         k = iCollUpper(iPart, iTrans)
         l = iCollLower(iPart, iTrans)
 
         boltzFac =  exp(-abs(Level_energy(k)-Level_energy(l)) * ev_to_J / (kb*Temp))
-        colldeEx = tau_collision(Temp, iPart, iTrans) * nH2
+        colldeEx = tau_collision(Temp, iPart, iTrans) * n_coll(iPart)
 
         collEx = colldeEx * boltzFac * stat_weight_g(k)/stat_weight_g(l)
 
