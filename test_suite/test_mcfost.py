@@ -471,7 +471,7 @@ def test_mol_nlte():
 
 def lamda_with_partners(src, dst, partners, T_max=None, T_extra=None):
     # Writes a copy of the LAMDA file src with the rates of its first collision partner
-    # given to the partners [(LAMDA id, factor on the rates), ...]
+    # given to the partners [(LAMDA id, factor on the rates[, number of transitions kept]), ...]
     # T_max: only the temperatures <= T_max are kept; T_extra: extra temperature column,
     # with the rates of the last temperature
     lines = open(src, encoding="latin-1").read().splitlines()
@@ -485,8 +485,12 @@ def lamda_with_partners(src, dst, partners, T_max=None, T_extra=None):
     keep = [i for i, t in enumerate(temps) if T_max is None or t <= T_max]
     new_temps = [temps[i] for i in keep] + ([T_extra] if T_extra else [])
     out = lines[:i0+1] + [str(len(partners))]
-    for pid, factor in partners:
+    for partner in partners:
+        pid, factor = partner[:2]
         b = list(block)
+        if len(partner) > 2:   # first transitions only
+            b = b[:k+1+partner[2]]
+            b[b.index("!NUMBER OF COLL TRANS")+1] = str(partner[2])
         b[1] = "%d test partner" % pid
         b[it-1] = str(len(new_temps))
         b[it+1] = " ".join("%.1f" % t for t in new_temps)
@@ -504,7 +508,8 @@ def test_collision_partners():
     # gas density, i.e. k_pH2 + k_oH2 instead of f_p k_pH2 + f_o k_oH2 for files with para-
     # and ortho-H2. The same rates k given to (i) H2, (ii) p-H2 and o-H2, (iii) He with k / x_He
     # (n_He = x_He n_H2), (iv) H2 and electrons (no density: ignored) must give the same
-    # populations. A file with electrons only stops in NLTE.
+    # populations. A file with electrons only stops in NLTE. (v) electrons with 10 transitions
+    # then H2: the rate arrays used to be sized from the first partner (+ 50 transitions).
     # Above the highest tabulated temperature, the rates are kept constant (they were linearly
     # extrapolated, and became negative for some molecules): rates tabulated up to 100 K must
     # give the same populations as the same table with an extra column at 1e5 K repeating the
@@ -517,7 +522,7 @@ def test_collision_partners():
     src = os.path.join(os.environ.get("MCFOST_UTILS", os.path.join("..", "utils")), "Molecules", "co@xpol.dat")
     x_He = (2.3 - 2) / (4 - 2.3)
     cases = {"h2": [(1, 1.0)], "op": [(2, 1.0), (3, 1.0)], "he": [(6, 1 / x_He)],
-             "h2e": [(1, 1.0), (4, 1.0)], "e": [(4, 1.0)]}
+             "h2e": [(1, 1.0), (4, 1.0)], "e": [(4, 1.0)], "e10h2": [(4, 1.0, 10), (1, 1.0)]}
     tables = {name: dict(partners=p) for name, p in cases.items()}
     tables["cut"] = dict(partners=[(1, 1.0)], T_max=100.0)
     tables["cut_flat"] = dict(partners=[(1, 1.0)], T_max=100.0, T_extra=1.0e5)
@@ -529,7 +534,7 @@ def test_collision_partners():
                    "molecular data filename": set_first_value("co_"+name+".dat")})
 
     run_mcfost("h2.para", "h2", "-mol -no_SED", cwd=root_dir, timeout=300)
-    for name in ["op", "he", "h2e", "e", "cut", "cut_flat"]:
+    for name in ["op", "he", "h2e", "e10h2", "e", "cut", "cut_flat"]:
         os.makedirs(root_dir+"/"+name+"/data_th")
         shutil.copy(root_dir+"/h2/data_th/Temperature.fits.gz", root_dir+"/"+name+"/data_th")
 
@@ -542,9 +547,9 @@ def test_collision_partners():
 
     ref = pop("h2")[:7]   # levels up to level_max + 1
     ok = ref > 1e-8 * ref.sum(axis=0)
-    for name in ["op", "he", "h2e"]:
+    for name in ["op", "he", "h2e", "e10h2"]:
         stdout = run_mcfost(name+".para", name, "-mol -no_T", cwd=root_dir, timeout=300)
-        if name == "h2e":
+        if name in ["h2e", "e10h2"]:
             assert "no density for collision partner e-" in stdout
         rel = abs(pop(name)[:7][ok] / ref[ok] - 1)
         assert rel.max() < 1e-5, f"{name}: populations differ from H2 by up to {rel.max()}"

@@ -419,8 +419,11 @@ Molecular RT settings
   particles of mean mass mu m_H (mu = 2.3): n_H2 = n / (1 + x_He) and
   n_He = x_He n_H2, with x_He = (mu-2)/(4-mu). The H2 ortho-to-para ratio
   is thermal, min(3, 9 exp(-170.6 K/T)), as in RADEX (van der Tak et al.
-  2007). Partners without a density in MCFOST (4 electrons, 5 H, 7 H+) are
-  ignored, with a warning
+  2007): a file with para-H2 (or ortho-H2) rates only gets the para (or
+  ortho) fraction of H2. Partners without a density in MCFOST (4 electrons,
+  5 H, 7 H+) are ignored, with a warning. The rates are interpolated
+  linearly in temperature, scaled as sqrt(T) below the lowest tabulated
+  temperature, and kept constant above the highest one
 
 * ``level_max:`` maximum level up to which the line transfer will be
   performed. Level above ``level_max`` will not be populated
