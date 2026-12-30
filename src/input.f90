@@ -68,7 +68,7 @@ subroutine readmolecule(imol)
      integer, dimension(:), allocatable :: up, low
   end type coll_partner_t
   type(coll_partner_t), dimension(:), allocatable :: part
-  integer :: n_known
+  integer :: n_known, n_trans_max, n_temps_max
 
   character(len=512) :: filename, dir
   character(len=80) :: junk, line
@@ -184,9 +184,11 @@ subroutine readmolecule(imol)
      enddo
   enddo
 
-  allocate(collTemps(nCollPart, maxval(nCollTemps)))
-  allocate(collRates(nCollPart, maxval(nCollTrans), maxval(nCollTemps)))
-  allocate(iCollUpper(nCollPart, maxval(nCollTrans)), iCollLower(nCollPart, maxval(nCollTrans)))
+  ! max(0, .): maxval of an empty array (no collision partner) is the most negative integer
+  n_trans_max = max(0, maxval(nCollTrans)) ; n_temps_max = max(0, maxval(nCollTemps))
+  allocate(collTemps(nCollPart, n_temps_max))
+  allocate(collRates(nCollPart, n_trans_max, n_temps_max))
+  allocate(iCollUpper(nCollPart, n_trans_max), iCollLower(nCollPart, n_trans_max))
   collTemps = 0.0 ; collRates = 0.0 ; iCollUpper = 0 ; iCollLower = 0
   n_known = 0
   do iPart = 1, nCollPart
