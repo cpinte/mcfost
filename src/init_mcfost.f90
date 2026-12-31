@@ -121,6 +121,7 @@ subroutine set_default_variables()
   loutput_UV_field = .false.
   loutput_J = .false.
   loutput_J_step1 = .false.
+  lradiation_pressure = .false.
   laverage_grain_size = .false.
   lfreeze_out = .false.
   lphoto_dissociation = .false.
@@ -652,6 +653,9 @@ subroutine initialisation_mcfost()
         i_arg = i_arg+1
      case("-output_J1","-output_J_step1","-output_J_step_th")
         loutput_J_step1=.true.
+        i_arg = i_arg+1
+     case("-radiation_pressure","-rad_pressure")
+        lradiation_pressure=.true.
         i_arg = i_arg+1
      case("-average_grain_size")
         laverage_grain_size=.true.
@@ -2195,6 +2199,8 @@ subroutine display_help()
   write(*,*) "        : -cavity <h0> <r0> <flaring exponent>"
   write(*,*) "        : -output_J"
   write(*,*) "        : -output_UV_field"
+  write(*,*) "        : -radiation_pressure : radiation pressure on each grain size, computed in the"
+  write(*,*) "                                temperature step (data_th/radiation_pressure.fits.gz)"
   write(*,*) "        : -puffed_up_rim  <h rim / h0> <r> <delta_r>"
   write(*,*) "        : -density_file or -df <density_file>"
   write(*,*) "        : -sigma_file or -sigma <surface_density_file>"

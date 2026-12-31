@@ -2407,6 +2407,139 @@ end subroutine ecriture_J
 
 !********************************************************************
 
+subroutine write_radiation_pressure()
+  ! Radiation pressure on the grains of each bin (grain size), from the radiation flux vector
+  ! estimated in the temperature step: F = 1/c sum_lambda C_pr(lambda) F_lambda Delta_lambda
+  ! HDU 1: acceleration [m.s-2], components (R, phi, z) on the cylindrical and spherical grids,
+  !        (x, y, z) on Voronoi meshes; dimensions: cells (grid shape), bins, 3
+  ! HDU 2: beta = outward component of the radiation acceleration / stellar gravity (all stars)
+  ! HDU 3: 1 where the estimator has no packets: cells in the diffusion approximation
+  ! HDU 4: bolometric radiation flux vector [W.m-2], same components
+  ! The (R, phi, z) basis is the local one at the cell centre, phi counted from x towards y
+
+  use radiation_field, only : Flambda_acc, Cpr_Frad, m_Frad, n_Frad_bins
+
+  integer :: status, unit, blocksize, bitpix, naxis, group, fpixel, nelements, icell, b, istar, n_grid
+  integer, dimension(5) :: naxes
+  logical :: simple, extend
+  character(len=512) :: filename
+
+  real, dimension(:,:,:), allocatable :: acc
+  real, dimension(:,:), allocatable :: Fbol
+  real, dimension(:,:), allocatable :: beta
+  integer, dimension(:), allocatable :: mask
+  real(kind=dp) :: F(3), g(3), gc(3), p(3), d(3), dist, cos_phi, sin_phi, g2
+
+  allocate(acc(n_cells,n_Frad_bins,3), beta(n_cells,n_Frad_bins), mask(n_cells), Fbol(n_cells,3), stat=status)
+  if (status > 0) call error("Allocation error in write_radiation_pressure")
+  acc = 0.0 ; beta = 0.0 ; mask = 0 ; Fbol = 0.0
+
+  do icell=1, n_cells
+     ! Cell centre [au] and local basis
+     if (lVoronoi) then
+        p(:) = Voronoi(icell)%xyz(:)
+        cos_phi = 1.0_dp ; sin_phi = 0.0_dp
+     else
+        cos_phi = cos(phi_grid(icell)) ; sin_phi = sin(phi_grid(icell))
+        p(1) = r_grid(icell) * cos_phi ; p(2) = r_grid(icell) * sin_phi ; p(3) = z_grid(icell)
+     endif
+
+     ! Stellar gravity [m.s-2] in the same basis
+     gc(:) = 0.0_dp
+     do istar=1, n_stars
+        d(1) = star(istar)%x - p(1) ; d(2) = star(istar)%y - p(2) ; d(3) = star(istar)%z - p(3)
+        dist = sqrt(sum(d*d))
+        if (dist > tiny_dp) gc(:) = gc(:) + Ggrav * star(istar)%M * Msun_to_kg / (dist * AU_to_m)**2 * d(:) / dist
+     enddo
+     if (lVoronoi) then
+        g(:) = gc(:)
+     else
+        g(1) = gc(1) * cos_phi + gc(2) * sin_phi
+        g(2) = -gc(1) * sin_phi + gc(2) * cos_phi
+        g(3) = gc(3)
+     endif
+     g2 = sum(g*g)
+
+     if (.not.lVoronoi) then
+        if (l_dark_zone(icell)) mask(icell) = 1
+     endif
+
+     Fbol(icell,:) = real(sum(Flambda_acc(:,:,icell), dim=2) * L_packet_th / volume(icell))
+     do b=1, n_Frad_bins
+        ! sum_lambda C_pr x (length x energy x direction) x L_packet_th / V = force [N]
+        F(:) = matmul(Flambda_acc(:,:,icell), Cpr_Frad(b,:)) * L_packet_th / (volume(icell) * c_light)
+        acc(icell,b,:) = real(F(:) / m_Frad(b))
+        if (g2 > tiny_dp) beta(icell,b) = real(-sum(F(:) / m_Frad(b) * g(:)) / g2)
+     enddo
+  enddo
+
+  filename = trim(data_dir)//"/radiation_pressure.fits.gz"
+  write(*,*) "Writing "//trim(filename)
+
+  status = 0
+  call ftgiou(unit,status)
+  blocksize = 1
+  call ftinit(unit,fits_overwrite(filename),blocksize,status)
+  simple = .true. ; bitpix = -32 ; extend = .true. ; group = 1 ; fpixel = 1
+
+  if (lVoronoi) then
+     n_grid = 1 ; naxes(1) = n_cells
+  else if (l3D) then
+     n_grid = 3 ; naxes(1) = n_rad ; naxes(2) = 2*nz ; naxes(3) = n_az
+  else
+     n_grid = 2 ; naxes(1) = n_rad ; naxes(2) = nz
+  endif
+
+  ! HDU 1: acceleration
+  naxis = n_grid + 2
+  naxes(n_grid+1) = n_Frad_bins ; naxes(n_grid+2) = 3
+  call ftphpr(unit,simple,bitpix,naxis,naxes,0,1,extend,status)
+  call ftpkys(unit,'UNIT',"m.s^-2",' ',status)
+  if (lVoronoi) then
+     call ftpkys(unit,'AXES',"cells, grain sizes, (x, y, z)",' ',status)
+  else
+     call ftpkys(unit,'AXES',"grid, grain sizes, (R, phi, z)",' ',status)
+  endif
+  nelements = n_cells * n_Frad_bins * 3
+  call ftppre(unit,group,fpixel,nelements,acc,status)
+
+  ! HDU 2: beta
+  call ftcrhd(unit,status)
+  naxis = n_grid + 1
+  call ftphpr(unit,simple,bitpix,naxis,naxes,0,1,extend,status)
+  call ftpkys(unit,'UNIT',"radiation / stellar gravity (outward)",' ',status)
+  nelements = n_cells * n_Frad_bins
+  call ftppre(unit,group,fpixel,nelements,beta,status)
+
+  ! HDU 3: cells without estimate
+  call ftcrhd(unit,status)
+  bitpix = 32 ; naxis = n_grid
+  call ftphpr(unit,simple,bitpix,naxis,naxes,0,1,extend,status)
+  call ftpkys(unit,'UNIT',"1: no estimate (diffusion approximation)",' ',status)
+  nelements = n_cells
+  call ftpprj(unit,group,fpixel,nelements,mask,status)
+
+  ! HDU 4: bolometric flux
+  call ftcrhd(unit,status)
+  bitpix = -32 ; naxis = n_grid + 1
+  naxes(n_grid+1) = 3
+  call ftphpr(unit,simple,bitpix,naxis,naxes,0,1,extend,status)
+  call ftpkys(unit,'UNIT',"W.m^-2 (bolometric radiation flux)",' ',status)
+  nelements = n_cells * 3
+  call ftppre(unit,group,fpixel,nelements,Fbol,status)
+
+  call ftclos(unit, status)
+  call ftfiou(unit, status)
+  if (status > 0) call print_error(status)
+
+  deallocate(acc, beta, mask, Fbol)
+
+  return
+
+end subroutine write_radiation_pressure
+
+!********************************************************************
+
 subroutine ecriture_UV_field()
 ! Writes the radiation field table
 ! C. Pinte

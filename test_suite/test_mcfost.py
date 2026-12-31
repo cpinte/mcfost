@@ -690,6 +690,73 @@ def test_rotation_curve():
     assert np.allclose(a[3][s]**2, (a[0] + rot["P"][1] + rot["SG"][2])[s], rtol=1e-5)
 
 
+def test_radiation_pressure():
+    # -radiation_pressure, single 1 um grain size, blackbody star without UV excess:
+    # - optically thin disc: the flux is a single beam from the star, |F_lambda| = 4 pi J_lambda,
+    #   so |a| = 1/c sum_lambda kappa_pr 4 pi J_lambda Delta_lambda, with kappa_pr = kappa_ext (1 - albedo g)
+    #   from the dust properties; the acceleration points away from the star
+    # - spherical envelope (tau ~ 18 at 0.1 um): the net radial flux is L / (4 pi r^2) at every radius
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "radiation_pressure"
+    clean_results(root_dir)
+    os.makedirs(root_dir)
+    common = {"compute temperature?": set_first_values("T F"),
+              "amin, amax": set_first_values("1.0 1.0 3.5 1"),
+              "fUV, slope_fUV": set_first_values("0.0 2.2")}
+    para = root_dir+"/thin.para"
+    make_para("test_data/ref3.0/ref3.0.para", para, dict(common, **{"dust mass": set_first_values("1.e-12 100.")}))
+    run_mcfost(para, root_dir+"/thin", "-dust_prop", timeout=60)
+    run_mcfost(para, root_dir+"/thin", "-disk_struct", timeout=60)
+    run_mcfost(para, root_dir+"/thin", "-star_bb -radiation_pressure -output_J_step1", timeout=300)
+
+    d = root_dir+"/thin/"
+    lam = fits.getdata(d+"data_dust/lambda.fits.gz").astype(float)
+    kappa = fits.getdata(d+"data_dust/kappa.fits.gz").astype(float) # cm^2/g
+    albedo = fits.getdata(d+"data_dust/albedo.fits.gz").astype(float)
+    S11 = fits.getdata(d+"data_dust/phase_function.fits.gz").astype(float).T # (n_lambda, 181)
+    theta = np.deg2rad(np.linspace(0.0, 180.0, S11.shape[1]))
+    trapezoid = lambda f, x: np.sum(0.5 * (f[...,1:] + f[...,:-1]) * np.diff(x), axis=-1)
+    g = trapezoid(S11 * np.cos(theta) * np.sin(theta), theta) / trapezoid(S11 * np.sin(theta), theta)
+    kappa_pr = kappa * (1.0 - albedo * g) * 0.1 # m^2/kg
+    r = lam[1] / lam[0] ; dlnl = np.sqrt(r) - 1.0/np.sqrt(r) # default logarithmic grid
+    J = fits.getdata(d+"data_th/J_step1.fits.gz").astype(float) # lambda 4 pi J_lambda
+    pred = np.tensordot(kappa_pr * dlnl, J, axes=(0,0)) / 299792458.0
+    rp = fits.open(d+"data_th/radiation_pressure.fits.gz")
+    a = rp[0].data[:,0].astype(float) # (3: R, phi, z, nz, n_rad)
+    amag = np.sqrt((a**2).sum(axis=0))
+    m = pred > 0
+    ratio = amag[m] / pred[m]
+    assert abs(np.median(ratio) - 1) < 2e-3 and ratio.min() > 0.99 and ratio.max() < 1.01, \
+        f"optically thin: |a| / prediction from J: median {np.median(ratio):.4f}, range {ratio.min():.4f} {ratio.max():.4f}"
+    grid = fits.getdata(d+"data_disk/grid.fits.gz")[:,0]
+    R, z = grid[0], grid[1] ; dist = np.sqrt(R**2 + z**2)
+    cos_angle = (a[0]*R + a[2]*z) / (amag * dist)
+    assert cos_angle.min() > np.cos(np.deg2rad(0.2)), "optically thin: acceleration not pointing away from the star"
+    assert rp[2].data.sum() == 0
+
+    para = root_dir+"/envelope.para"
+    make_para("test_data/ref3.0/ref3.0.para", para, dict(common, **{
+        "1 = cylindrical": set_first_value("2"),
+        "zone type": set_first_value("3"),
+        "dust mass": set_first_values("1.e-5 100."),
+        "surface density exponent": set_first_values("-1.5 0.0")}))
+    run_mcfost(para, root_dir+"/envelope", "-disk_struct", timeout=60)
+    run_mcfost(para, root_dir+"/envelope", "-star_bb -radiation_pressure", timeout=300)
+    d = root_dir+"/envelope/"
+    grid = fits.getdata(d+"data_disk/grid.fits.gz")[:,0]
+    R, z = grid[0], grid[1] ; dist = np.sqrt(R**2 + z**2)
+    F = fits.open(d+"data_th/radiation_pressure.fits.gz")[3].data.astype(float) # (3, n_theta, n_rad)
+    F_r = (F[0]*R + F[2]*z) / dist
+    sigma = 5.670374419e-8 ; Rsun = 6.957e8 ; AU = 1.495978707e11
+    L = 4*np.pi * (2.0*Rsun)**2 * sigma * 4000.0**4
+    ratio = F_r / (L / (4*np.pi * (dist*AU)**2))
+    # first radial cell excluded: negative step-1 radiation field in the innermost cell of the
+    # spherical grid (to be fixed separately)
+    mean = ratio[:,1:].mean(axis=0)
+    assert np.all(np.abs(mean - 1) < 0.01), f"envelope: net radial flux / (L / 4 pi r^2) in {mean.min():.4f} - {mean.max():.4f}"
+
+
 def test_pressure_broadening():
     # -pressure_broadening on a dense (gas x 1000), optically thin (CO abundance 1e-15),
     # dust-free version of ref3.0, seen face-on (no projected rotation), CO J=1-0 and 3-2:

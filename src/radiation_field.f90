@@ -7,10 +7,12 @@ module radiation_field
   use dust_prop, only : kappa_abs_LTE, kappa_factor
   use messages
   use wavelengths
+  use grains, only : C_abs, C_sca, tab_g, M_grain, n_grains_tot
 
   implicit none
 
   public :: J0, xJ_abs, xN_abs, xKJ_abs, E0
+  public :: Flambda_acc, Cpr_Frad, m_Frad, n_Frad_bins, init_radiation_pressure
   public :: save_radiation_field, allocate_radiation_field_step1, allocate_radiation_field_step2, &
        deallocate_radiation_field, reset_radiation_field
 
@@ -26,6 +28,15 @@ module radiation_field
   ! Initial energy and radiation field
   real(kind=dp), dimension(:), allocatable :: E0 ! n_cells
   real(kind=dp), dimension(:,:), allocatable :: J0 !n_cells, n_lambda, n_rad, nz, n_az
+
+  ! Radiation pressure (-radiation_pressure): path-length estimator of the radiation flux vector,
+  ! per wavelength, shared by the threads (atomic updates: no per-thread copy of a 3 x n_lambda x n_cells array).
+  ! The force on each bin (grain size) is sum_lambda C_pr x flux, with C_pr = C_abs + (1-g) C_sca, done at output
+  ! Components: (R, phi, z) on the cylindrical and spherical grids, (x, y, z) on Voronoi meshes
+  integer :: n_Frad_bins = 0
+  real(kind=dp), dimension(:,:,:), allocatable :: Flambda_acc ! 3, n_lambda, n_cells: length x energy x direction
+  real(kind=dp), dimension(:,:), allocatable :: Cpr_Frad ! n_Frad_bins, n_lambda [m^2]
+  real(kind=dp), dimension(:), allocatable :: m_Frad ! n_Frad_bins, grain mass [kg]
 
 contains
 
@@ -54,6 +65,7 @@ subroutine save_radiation_field(id,lambda,p_lambda,icell, Stokes, l,  x0,y0,z0, 
      if (lRE_LTE) xKJ_abs(icell,id) = xKJ_abs(icell,id) + kappa_abs_LTE(p_icell,lambda) * l * Stokes(1) ! kappa_factor(icell) is not included here
      if (lxJ_abs_step1) xJ_abs(icell,lambda,id) = xJ_abs(icell,lambda,id) + l * Stokes(1)
      if (lsave_n_packet_per_cell) xN_abs(icell,1,id) = xN_abs(icell,1,id) + 1.0 ! We do not store the wl dependence
+     if (lradiation_pressure) call save_radiation_pressure(id,lambda,icell, l*Stokes(1), x0,y0,z0, x1,y1,z1, u,v,w)
   else
      if (lxJ_abs) then ! loutput_UV_field .or. loutput_J .or. lprodimo
         xJ_abs(icell,lambda,id) = xJ_abs(icell,lambda,id) + l * Stokes(1)
@@ -137,6 +149,70 @@ end subroutine save_radiation_field
 
 !*************************************************************************************
 
+subroutine save_radiation_pressure(id,lambda,icell, lE, x0,y0,z0, x1,y1,z1, u,v,w)
+  ! Flux vector of the path segment (length x energy x direction), per wavelength.
+  ! On the cylindrical and spherical grids, the direction is projected on the local (R, phi, z) basis
+  ! at the middle of the segment; in 2D, the cell is mirrored in the midplane: z component of the
+  ! flux counted away from the midplane (sign of z)
+
+  integer, intent(in) :: id, lambda, icell
+  real(kind=dp), intent(in) :: lE, x0,y0,z0, x1,y1,z1, u,v,w
+
+  real(kind=dp) :: xm, ym, zm, rm, cos_phi, sin_phi, dir(3)
+  integer :: k
+
+  if (lVoronoi) then
+     dir(1) = u ; dir(2) = v ; dir(3) = w
+  else
+     xm = 0.5_dp * (x0 + x1)
+     ym = 0.5_dp * (y0 + y1)
+     zm = 0.5_dp * (z0 + z1)
+     rm = sqrt(xm*xm + ym*ym)
+     if (rm > tiny_dp) then
+        cos_phi = xm / rm ; sin_phi = ym / rm
+     else
+        cos_phi = 1.0_dp ; sin_phi = 0.0_dp
+     endif
+     dir(1) = u * cos_phi + v * sin_phi
+     dir(2) = -u * sin_phi + v * cos_phi
+     dir(3) = w
+     if ((.not.l3D) .and. (zm < 0.0_dp)) dir(3) = -w
+  endif
+  dir(:) = lE * dir(:)
+
+  do k=1, 3
+     !$omp atomic
+     Flambda_acc(k,lambda,icell) = Flambda_acc(k,lambda,icell) + dir(k)
+  enddo
+
+  return
+
+end subroutine save_radiation_pressure
+
+!*************************************************************************************
+
+subroutine init_radiation_pressure()
+  ! Radiation pressure cross sections and masses of the bins: one bin per grain size.
+  ! Called at the start of each temperature calculation, once the grain properties are known
+
+  integer :: l, lambda
+
+  if (.not.lradiation_pressure) return
+  do lambda=1, n_lambda
+     do l=1, n_Frad_bins
+        Cpr_Frad(l,lambda) = (C_abs(l,lambda) + (1.0_dp - tab_g(l,lambda)) * C_sca(l,lambda)) * 1.0e-12_dp ! mum^2 -> m^2
+     enddo
+  enddo
+  do l=1, n_Frad_bins
+     m_Frad(l) = M_grain(l) * 1.0e-3_dp ! g -> kg
+  enddo
+
+  return
+
+end subroutine init_radiation_pressure
+
+!*************************************************************************************
+
 subroutine allocate_radiation_field_step1(Nc)
 
   integer, intent(in) :: Nc
@@ -158,6 +234,13 @@ subroutine allocate_radiation_field_step1(Nc)
      if (alloc_status > 0) call error('Allocation error xJ_abs')
      call first_touch_dp(xJ_abs, size(xJ_abs,kind=int64), 0.0_dp)
      call first_touch_dp(J0, size(J0,kind=int64), 0.0_dp)
+  endif
+
+  if (lradiation_pressure) then
+     n_Frad_bins = n_grains_tot
+     allocate(Flambda_acc(3,n_lambda,Nc), Cpr_Frad(n_Frad_bins,n_lambda), m_Frad(n_Frad_bins), stat=alloc_status)
+     if (alloc_status > 0) call error('Allocation error Flambda_acc')
+     Flambda_acc = 0.0_dp ; Cpr_Frad = 0.0_dp ; m_Frad = 0.0_dp
   endif
 
   ! In library mode, xN_abs is allocated (and sized) by mcfost2phantom itself, on the
@@ -196,6 +279,7 @@ subroutine deallocate_radiation_field()
 
   if (allocated(xKJ_abs)) deallocate(xKJ_abs,E0)
   if (allocated(xJ_abs)) deallocate(xJ_abs,J0)
+  if (allocated(Flambda_acc)) deallocate(Flambda_acc,Cpr_Frad,m_Frad)
   ! xN_abs is left alone in library mode: it is owned by mcfost2phantom and must
   ! survive across the repeated run_mcfost_phantom calls made from Phantom.
   ! In ProDiMo mode it is owned by setup_ProDiMo and used in step 2 : only clear
@@ -226,6 +310,7 @@ subroutine reset_radiation_field()
      J0 = 0.0_dp
   endif
   if (lsave_n_packet_per_cell) xN_abs(:,:,:) = 0.0_dp
+  if (allocated(Flambda_acc)) Flambda_acc(:,:,:) = 0.0_dp
 
 !  E_stars = 0.0 ; E_disk = 0.0 ; E_ISM = 0.0
 !

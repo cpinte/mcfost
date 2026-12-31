@@ -926,7 +926,7 @@ subroutine run_thermal_mc(lwrite_output)
   ! C. Pinte
   ! 07/2026 — Extracted from dust_transfer_sub
 
-  use radiation_field, only : reset_radiation_field
+  use radiation_field, only : reset_radiation_field, init_radiation_pressure
   use MRW, only : reset_MRW_counters, print_MRW_counters
   implicit none
 
@@ -942,6 +942,7 @@ subroutine run_thermal_mc(lwrite_output)
 
   ! Reset energy and temperature arrays for clean iteration state
   call reset_radiation_field()
+  call init_radiation_pressure()
   call reset_temperature()
   ! With lhydrostatic, run_thermal_mc is called once per iteration with
   ! lwrite_output=.false.: the SED is reset here so iterations do not accumulate,
@@ -1049,6 +1050,7 @@ subroutine run_thermal_mc(lwrite_output)
      write (*,'(" Temperature calculation complete in ", F5.2, "s")')  time
   endif
   if (loutput_J_step1) call ecriture_J(1)
+  if (lradiation_pressure) call write_radiation_pressure() ! last iteration with hydrostatic or sublimation
 
   return
 
@@ -1631,7 +1633,9 @@ subroutine propagate_packet(id, pkt)
 
      ! Modified Random Walk (MRW, Min et al. 2009; Robitaille 2010):
      ! Accelerate photon diffusion in optically thick cells during thermal equilibrium calculation
+     ! the radiation pressure estimator needs the paths of the packets: no MRW (not implemented yet)
      if (lMRW .and. letape_th .and. lonly_LTE .and. (.not. lmono) .and. (.not. lxJ_abs_step1) .and. &
+          (.not. lradiation_pressure) .and. &
           (.not. flag_star) .and. (.not. flag_ISM) .and. (n_iteractions_in_cell >= n_min_interactions_MRW) .and. &
           (.not. (lmrw_after_abs .and. flag_scatt)) .and. (icell > 0) .and. (icell <= n_cells)) then
         ! flag_scatt: the last event was a scattering (cleared by an absorption and after a walk)
