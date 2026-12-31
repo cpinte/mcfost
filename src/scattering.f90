@@ -55,6 +55,12 @@ subroutine select_scattering_method(p_n_cells)
      endif
   endif
 
+  ! Ray-traced images need the per-cell scattering matrices of method 2
+  if (lmono0 .and. lscatt_ray_tracing .and. (scattering_method == 1)) then
+     call warning("scattering method 1 not available for ray-traced images: using method 2")
+     scattering_method = 2
+  endif
+
   write(*,fmt='(" Using scattering method ",i1)') scattering_method
   lscattering_method1 = (scattering_method==1)
 
