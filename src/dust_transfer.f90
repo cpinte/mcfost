@@ -1082,7 +1082,10 @@ subroutine run_image_mc()
   p_lambda = 1
 
   call timer_start(t_step2_setup)
-  if (.not.l_p_lambda_is_lambda .and. lscatt_ray_tracing) then
+  ! Per-cell scattering matrices of the image wavelength: computed by opacity(1) in init_dust_transfer
+  ! with scattering method 2 (default for images). With method 1 (forced in the parameter file),
+  ! opacity only builds the per-grain CDF and ray tracing needs them computed here.
+  if (lscattering_method1 .and. lscatt_ray_tracing) then
      call calc_local_scattering_matrices(lambda)
   endif
 
