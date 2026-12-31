@@ -700,6 +700,10 @@ def test_pressure_broadening():
     #   normalised with the Gaussian spectrum (option off). The spectral shape is tested to 1%,
     #   the level to 15% (pixels of 2.3 au: the inner disc, which dominates the wings, is
     #   under-resolved)
+    # Same tests with -pressure_broadening_lamda: Gamma_nu = sum of the LAMDA inelastic rates out
+    # of both levels / (4 pi) (p-H2 and o-H2 of co@xpol.dat, thermal ortho/para ratio), plus the
+    # HITRAN He term (no He in co@xpol.dat); and with a file with He rates (p-H2 rates of co@xpol.dat
+    # given to p-H2 and He): maximum a, no HITRAN He term
     if not compute_models:
         pytest.skip("Only run when computing models")
     root_dir = "pressure_broadening"
@@ -717,13 +721,23 @@ def test_pressure_broadening():
         f.write("# freq [GHz] gamma_H2 n_H2 gamma_He n_He\n")
         for nu, p in lines.items():
             f.write("%.7f %.4f %.2f %.4f %.2f\n" % ((nu,) + p))
-    for d in ["off", "on"]:
+    utils = os.environ.get("MCFOST_UTILS", os.path.join("..", "utils"))
+    lamda_with_partners(os.path.join(utils, "Molecules", "co@xpol.dat"), root_dir+"/co_he.dat", [(2, 1.0), (6, 1.0)])
+    make_para(root_dir+"/pb.para", root_dir+"/pb_he.para", {"molecular data filename": set_first_value("co_he.dat")})
+    for d in ["off", "on", "lamda", "lamda_he"]:
         os.makedirs(root_dir+"/"+d+"/data_th")
         shutil.copy("test_data/ref3.0/data_th/Temperature.fits.gz", root_dir+"/"+d+"/data_th")
     run_mcfost("pb.para", "struct", "-disk_struct", cwd=root_dir, timeout=60)
     run_mcfost("pb.para", "off", "-mol -no_T -no_SED -no_mol_dust_scatt", cwd=root_dir, timeout=300)
-    stdout = run_mcfost("pb.para", "on", "-mol -no_T -no_SED -no_mol_dust_scatt -pressure_broadening",
-                        cwd=root_dir, timeout=300)
+    stdout = {}
+    stdout["on"] = run_mcfost("pb.para", "on", "-mol -no_T -no_SED -no_mol_dust_scatt -pressure_broadening",
+                              cwd=root_dir, timeout=300)
+    stdout["lamda"] = run_mcfost("pb.para", "lamda", "-mol -no_T -no_SED -no_mol_dust_scatt -pressure_broadening_lamda",
+                                 cwd=root_dir, timeout=300)
+    stdout["lamda_he"] = run_mcfost("pb_he.para", "lamda_he", "-mol -no_T -no_SED -no_mol_dust_scatt "
+                                    "-pressure_broadening_lamda", cwd=root_dir, timeout=300)
+    assert stdout["lamda"].count("He from HITRAN") == 2
+    assert stdout["lamda_he"].count("He from the molecular file") == 2
 
     k = 1.380649e-23 ; c = 2.99792458e8 ; h = 6.62607015e-34 ; atm = 101325.0
     mH = 1.007825032231 * 1.66053906660e-27 ; mu = 2.3 ; B_CO = 57.635968e9
@@ -736,30 +750,87 @@ def test_pressure_broadening():
     E = lambda J: h * B_CO * J * (J + 1)
     Z = sum((2*J + 1) * np.exp(-E(J) / (k * T)) for J in range(41)) # all the levels of co@xpol.dat
 
+    # LAMDA: total rate out of the levels J = 0 to 3 [s^-1]
+    hck = 1.438776877 # hc/k [cm K]
+    opr = np.minimum(3.0, 9.0 * np.exp(-170.6 / T))
+    n_H2_cm3 = 1e-6 * n / (1 + x_He)
+    n_X = {2: n_H2_cm3 / (1 + opr), 3: n_H2_cm3 * opr / (1 + opr), 6: x_He * n_H2_cm3} # [cm^-3]
+    def rates_out(path):
+        lamda = read_lamda(path)
+        R = np.zeros((4,) + T.shape)
+        for pid, temps, transitions in lamda["partners"]:
+            assert pid in n_X
+            for iu, il, rates in transitions:
+                if il > 4:
+                    continue
+                k_ul = np.where(T < temps[0], rates[0] * np.sqrt(T / temps[0]), np.interp(T, temps, rates)) * n_X[pid]
+                k_lu = k_ul * lamda["g"][iu-1] / lamda["g"][il-1] * np.exp(-(lamda["E"][iu-1] - lamda["E"][il-1]) * hck / T)
+                if iu <= 4:
+                    R[iu-1] += k_ul
+                R[il-1] += k_lu
+        return R
+    R_out = rates_out(os.path.join(utils, "Molecules", "co@xpol.dat"))
+    R_out_he = rates_out(root_dir+"/co_he.dat")
+
     cube = {d: fits.getdata(output_file(root_dir+"/"+d+"/data_CO/lines.fits.gz"))[0,0].astype(float)
-            for d in ["off", "on"]} # (n_trans, n_v, ny, nx)
+            for d in ["off", "on", "lamda"]} # (n_trans, n_v, ny, nx)
     v = np.linspace(-100e3, 100e3, cube["on"].shape[1])
     wing = (np.abs(v) >= 10e3) & (np.abs(v) <= 75e3)
-    a_max = 0.0
+    a_max = {"on": 0.0, "lamda": 0.0, "lamda_he": 0.0}
     for t, (Ju, (nu, (g_H2, n_H2, g_He, n_He))) in enumerate(zip([1, 3], lines.items())):
-        Gamma = c * (g_H2 * (296/T)**n_H2 * p_H2 + g_He * (296/T)**n_He * p_He) * c * 100 / (nu * 1e9) # HWHM [m/s]
-        a_max = max(a_max, (Gamma / Delta).max())
+        Gamma_He = c * g_He * (296/T)**n_He * p_He * c * 100 / (nu * 1e9) # HWHM [m/s]
+        Gamma = {"on": c * g_H2 * (296/T)**n_H2 * p_H2 * c * 100 / (nu * 1e9) + Gamma_He,
+                 "lamda": c * (R_out[Ju] + R_out[Ju-1]) / (4 * np.pi) / (nu * 1e9) + Gamma_He}
+        a_max["lamda_he"] = max(a_max["lamda_he"],
+                                (c * (R_out_he[Ju] + R_out_he[Ju-1]) / (4 * np.pi) / (nu * 1e9) / Delta).max())
         w = n * (2*Ju + 1) * np.exp(-E(Ju) / (k * T)) / Z * vol # optically thin LTE emission
         spec = {d: cube[d][t].sum(axis=(1,2)) - cube[d][t,0].sum() for d in cube} # minus star (channel 0)
         # normalisation: option off, Gaussian profiles sampled at the channels as in MCFOST
         # (the lines are narrower than the channels)
         ref_off = np.array([np.sum(w * np.exp(-(vi/Delta)**2) / (np.sqrt(np.pi) * Delta)) for vi in v])
         norm = spec["off"].sum() / ref_off.sum()
-        ref = np.array([np.sum(w * Gamma / (np.pi * (vi**2 + Gamma**2)) * (1 + 1.5 * Delta**2 / vi**2))
-                        for vi in v[[0] + list(np.where(wing)[0])]])
-        ref = ref[1:] - ref[0] # same subtraction as for the cube (wing at 100 km/s)
-        ratio = spec["on"][wing] / (norm * ref)
-        assert np.abs(ratio / ratio.mean() - 1).max() < 0.01, f"J={Ju}: wing shape"
-        print(f"J={Ju}: wing level MCFOST / reference = {ratio.mean():.3f}")
-        assert 0.85 < ratio.mean() < 1.02, f"J={Ju}: wing level {ratio.mean():.3f}" # 0.97 and 0.93
         assert np.all(spec["off"][wing] < 1e-6 * spec["off"].max()) # Gaussian: no wings
-    line = [l for l in stdout.splitlines() if "Pressure broadening: max a" in l][0]
-    assert abs(float(line.split("=")[1].split(",")[0]) / a_max - 1) < 1e-4
+        for d in ["on", "lamda"]:
+            a_max[d] = max(a_max[d], (Gamma[d] / Delta).max())
+            ref = np.array([np.sum(w * Gamma[d] / (np.pi * (vi**2 + Gamma[d]**2)) * (1 + 1.5 * Delta**2 / vi**2))
+                            for vi in v[[0] + list(np.where(wing)[0])]])
+            ref = ref[1:] - ref[0] # same subtraction as for the cube (wing at 100 km/s)
+            ratio = spec[d][wing] / (norm * ref)
+            assert np.abs(ratio / ratio.mean() - 1).max() < 0.01, f"{d}, J={Ju}: wing shape"
+            print(f"{d}, J={Ju}: wing level MCFOST / reference = {ratio.mean():.3f}")
+            assert 0.85 < ratio.mean() < 1.02, f"{d}, J={Ju}: wing level {ratio.mean():.3f}" # 0.97 and 0.93
+    for d in ["on", "lamda", "lamda_he"]:
+        line = [l for l in stdout[d].splitlines() if "Pressure broadening: max a" in l][0]
+        a = float(line.split("=")[1].split(",")[0])
+        print(f"{d}: max a = {a} (MCFOST), {a_max[d]} (Python)")
+        assert abs(a / a_max[d] - 1) < 1e-4, f"{d}: max a"
+
+
+def read_lamda(path):
+    # Levels (energy [cm^-1], weight) and collision partners (LAMDA id, temperatures,
+    # [(upper, lower, rates), ...]) of a LAMDA file
+    lines = [l.strip() for l in open(path, encoding="latin-1")]
+    def after(key, start=0):
+        return lines.index(key, start) + 1
+    i = after("!NUMBER OF ENERGY LEVELS")
+    n_levels = int(lines[i].split()[0])
+    lev = [lines[i + 2 + j].split() for j in range(n_levels)]
+    out = {"E": np.array([float(l[1]) for l in lev]), "g": np.array([float(l[2]) for l in lev]), "partners": []}
+    i = after("!NUMBER OF COLL PARTNERS")
+    for p in range(int(lines[i].split()[0])):
+        i = after("!COLLISIONS BETWEEN", i)
+        pid = int(lines[i].split()[0])
+        n_trans = int(lines[after("!NUMBER OF COLL TRANS", i)].split()[0])
+        i = after("!COLL TEMPS", i)
+        temps = np.array([float(x) for x in lines[i].split()])
+        i = after("!TRANS + UP + LOW + COLLRATES(cm^3 s^-1)", i)
+        trans = []
+        for j in range(n_trans):
+            w = lines[i + j].split()
+            trans.append((int(w[1]), int(w[2]), np.array([float(x) for x in w[3:]])))
+        out["partners"].append((pid, temps, trans))
+        i += n_trans
+    return out
 
 
 def test_seed_image():

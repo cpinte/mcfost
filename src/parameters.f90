@@ -42,6 +42,8 @@ module parameters
   logical :: lpressure_support = .false., lself_gravity = .false., lself_gravity_thin = .false.
   ! Pressure broadening of the molecular lines (Voigt profile, ray-traced maps)
   logical :: lpressure_broadening = .false.
+  ! Widths from the LAMDA inelastic collision rates instead of the HITRAN line-shape parameters
+  logical :: lpressure_broadening_lamda = .false.
 
   logical :: lRE_LTE, lRE_nLTE, lnRE, lonly_LTE, lonly_nLTE
   logical :: loutput_J, loutput_J_step1, loutput_UV_field, lxJ_abs, lxJ_abs_step1
