@@ -690,6 +690,58 @@ def test_rotation_curve():
     assert np.allclose(a[3][s]**2, (a[0] + rot["P"][1] + rot["SG"][2])[s], rtol=1e-5)
 
 
+def test_settling_3d():
+    # Dubrulle settling (settling type 2) in 3D, ref3.0 disc:
+    # - surface density file with an m = 1 pattern, Sigma ~ r^-1 (1 + 0.5 cos phi): the dust
+    #   column of every grain size follows the azimuthal pattern of the file
+    # - tilted disc: the settled thickness (dust / gas rms thickness) does not depend on azimuth,
+    #   the midplane gas density setting the settling is taken on the tilted midplane
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "settling_3d"
+    clean_results(root_dir)
+    os.makedirs(root_dir)
+    para = root_dir+"/settling.para"
+    n_az = 24
+    make_para("test_data/ref3.0/ref3.0.para", para,
+              {"dust_settling": set_first_value("2"),
+               "n_rad (log distribution)": set_first_values("60 40 "+str(n_az)+" 10")})
+
+    def column(d):
+        n = fits.getdata(d+"/data_disk/dust_particle_density.fits.gz").astype(float) # (n_grains, n_az, 2 nz, n_rad)
+        gas = fits.getdata(d+"/data_disk/gas_density.fits.gz").astype(float)
+        return n, gas
+
+    # Surface density file on the grid of the model
+    run_mcfost(para, root_dir+"/grid", "-disk_struct -3D", timeout=120)
+    grid = fits.getdata(root_dir+"/grid/data_disk/grid.fits.gz") # (3, n_az, 2 nz, n_rad): R, z, phi
+    R = grid[0,0,0,:] ; phi = grid[2,:,0,0]
+    pattern = 1.0 + 0.5 * np.cos(phi)
+    fits.writeto(root_dir+"/sigma.fits", (R[None,:]**-1.0 * pattern[:,None]).astype(np.float32))
+
+    run_mcfost(para, root_dir+"/sigma", "-disk_struct -3D -sigma "+root_dir+"/sigma.fits", timeout=120)
+    n, gas = column(root_dir+"/sigma")
+    for l in [0, n.shape[0]//2, n.shape[0]-1]:
+        col = n[l].sum(axis=1) # (n_az, n_rad), cells of equal height in a column
+        m = col.min(axis=0) > 0
+        rel = col[:,m] / col[:,m].mean(axis=0)
+        dev = np.abs(rel - (pattern / pattern.mean())[:,None]).max()
+        assert dev < 1e-4, f"grain {l}: dust column vs surface density file pattern, max deviation {dev:.2e}"
+
+    run_mcfost(para, root_dir+"/tilt", "-disk_struct -tilt 2", timeout=120)
+    n, gas = column(root_dir+"/tilt")
+    z = fits.getdata(root_dir+"/tilt/data_disk/grid.fits.gz")[1]
+    a = fits.getdata(root_dir+"/tilt/data_disk/grain_sizes.fits.gz")
+    def thickness(rho):
+        w = rho.sum(axis=1) ; zm = (rho*z).sum(axis=1) / w
+        return np.sqrt((rho * (z - zm[:,None,:])**2).sum(axis=1) / w)
+    l = np.argmin(np.abs(a - 2.0)) # 2 um grains: settled layer resolved by the grid inside 10 au
+    ratio = thickness(n[l]) / thickness(gas) # (n_az, n_rad)
+    m = (R > 1.5) & (R < 10.0)
+    spread = (ratio[:,m].max(axis=0) / ratio[:,m].min(axis=0) - 1).max()
+    assert spread < 2e-3, f"tilted disc: azimuthal spread of the settled thickness {spread:.2e}"
+
+
 def test_pressure_broadening():
     # -pressure_broadening on a dense (gas x 1000), optically thin (CO abundance 1e-15),
     # dust-free version of ref3.0, seen face-on (no projected rotation), CO J=1-0 and 3-2:

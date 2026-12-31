@@ -179,6 +179,8 @@ subroutine define_gas_density()
                  else
                     z0 = 0.0
                  endif
+                 ! Midplane density (index 0) taken on the midplane of the zone, shifted by a warp or tilt
+                 if (j==0) z = z0
 
                  !  Gas density (formerly lsetup_gas)
                  if (rcyl > dz%rmax) then
@@ -658,6 +660,9 @@ subroutine define_dust_density()
               if ((rcyl > dz%rmin).and.(rcyl < dz%rmax)) then
                  ! Renormalization for cases with low vertical resolution
                  do k=1, n_az
+                    ! column of each azimuth scaled to its own midplane gas density
+                    ! (azimuthal structure of a surface density file, constant along a warp or tilt)
+                    rho0 = gas_density_midplane(i,k)
                     do l=dust_pop(pop)%ind_debut,dust_pop(pop)%ind_fin
                        ! normalization in z
                        norm = 0.0
