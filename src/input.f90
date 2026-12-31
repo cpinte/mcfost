@@ -970,11 +970,12 @@ subroutine read_limb_darkening_file(lambda)
 
      ! Interpolation
      do i= lb_n_wl-1, 1, -1 ! the wavelengths are from long to short
-        if (lb_wavelength(i) > tab_lambda(lambda)) then
-           frac = (tab_lambda(lambda) - lb_wavelength(i+1)) / (lb_wavelength(i) - lb_wavelength(i+1))
-           exit
-        endif
+        if (lb_wavelength(i) > tab_lambda(lambda)) exit
      enddo
+     i = max(i,1) ! longer than the longest wavelength of the file: i = 0 at the end of the loop
+     ! constant outside the range of the file
+     frac = (tab_lambda(lambda) - lb_wavelength(i+1)) / (lb_wavelength(i) - lb_wavelength(i+1))
+     frac = min(max(frac,0.0),1.0)
 
      limb_darkening(:) = frac * Imu(:,i) + (1.0 - frac) * Imu(:,i+1)
      pola_limb_darkening(:) = -(frac * Q_o_Imu(:,i) + (1.0 - frac) * Q_o_Imu(:,i+1)) ! signe - in file
@@ -991,12 +992,13 @@ subroutine read_limb_darkening_file(lambda)
      enddo ! i
 
      ! Interpolation
-     do i= 2, lb_n_wl ! the wavelengths are froms short to long
-        if (lb_wavelength(i) > tab_lambda(lambda)) then
-           frac = (lb_wavelength(i) - tab_lambda(lambda)) / (lb_wavelength(i) - lb_wavelength(i-1))
-           exit
-        endif
+     do i= 2, lb_n_wl ! the wavelengths are from short to long
+        if (lb_wavelength(i) > tab_lambda(lambda)) exit
      enddo
+     i = min(i,lb_n_wl) ! longer than the longest wavelength of the file: i = lb_n_wl+1 at the end of the loop
+     ! weight of wavelength i (was the weight of i-1); constant outside the range of the file
+     frac = (tab_lambda(lambda) - lb_wavelength(i-1)) / (lb_wavelength(i) - lb_wavelength(i-1))
+     frac = min(max(frac,0.0),1.0)
 
      limb_darkening(:) = frac * Imu(:,i) + (1.0 - frac) * Imu(:,i-1)
      pola_limb_darkening(:) = frac * Q_o_Imu(:,i) + (1.0 - frac) * Q_o_Imu(:,i-1)

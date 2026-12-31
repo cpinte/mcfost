@@ -19,7 +19,7 @@ subroutine read_opacity_file(pop)
   integer, intent(in) :: pop
   character(len=512) :: filename
 
-  integer :: l
+  integer :: l, n
   type(dust_pop_type), pointer :: dp
 
   dp => dust_pop(pop)
@@ -44,9 +44,8 @@ subroutine read_opacity_file(pop)
 
   ! abs because the lambda file for PAHs is in reverse order
   op_file_delta_lambda(1,pop) = abs(op_file_lambda(2,pop) - op_file_lambda(1,pop))
-  if (n_lambda > 1) then
-     op_file_delta_lambda(n_lambda,pop) = abs(op_file_lambda(n_lambda,pop) - op_file_lambda(n_lambda-1,pop))
-  endif
+  n = op_file_n_lambda(pop)
+  if (n > 1) op_file_delta_lambda(n,pop) = abs(op_file_lambda(n,pop) - op_file_lambda(n-1,pop))
   do l=2,op_file_n_lambda(pop)-1
      op_file_delta_lambda(l,pop) = 0.5* abs(op_file_lambda(l+1,pop) - op_file_lambda(l-1,pop))
   enddo
