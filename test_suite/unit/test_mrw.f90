@@ -103,12 +103,20 @@ contains
 
   subroutine init_rng()
     !$ use omp_lib, only : omp_set_num_threads
+    integer :: n_seed
+    integer, allocatable :: seed(:)
     nb_proc = 1
     ! The per-thread work arrays (e.g. xT_ech(:,nb_proc)) are sized with nb_proc: the OpenMP
     ! regions of the library (init_reemission) must run on a single thread, otherwise threads
     ! with id > 1 write past the end of the arrays (intermittent heap corruption)
     !$ call omp_set_num_threads(1)
     call init_random_streams(1)
+    ! Fixed seed for the intrinsic generator (exact-walk references, sampled positions):
+    ! gfortran seeds it from the operating system otherwise, and the test was not reproducible
+    call random_seed(size=n_seed)
+    allocate(seed(n_seed)) ; seed = 12345
+    call random_seed(put=seed)
+    deallocate(seed)
   end subroutine init_rng
 
   subroutine init_fibonacci_sphere(dirs)
