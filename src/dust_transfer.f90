@@ -1082,9 +1082,8 @@ subroutine run_image_mc()
   p_lambda = 1
 
   call timer_start(t_step2_setup)
-  if (.not.l_p_lambda_is_lambda .and. lscatt_ray_tracing) then
-     call calc_local_scattering_matrices(lambda)
-  endif
+  ! The scattering matrices of the image wavelength are computed by opacity(1) in init_dust_transfer
+  ! (per cell with method 2, always used for ray-traced images: select_scattering_method)
 
   if (lspherical.or.l3D) then
      call no_dark_zone()
