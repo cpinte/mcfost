@@ -193,23 +193,26 @@ subroutine alloc_dynamique(n_cells_max, n_stars_max)
   call first_touch_dp(kappa_factor, size(kappa_factor,kind=int64), 0.0_dp)
   if (lRE_nLTE)  then
      allocate(kappa_abs_nLTE(p_Nc,n_lambda), stat=alloc_status)
+     if (alloc_status > 0) call error('Allocation error kappa_abs_nLTE')
      kappa_abs_nLTE=0.0
   endif
 
   ! the following arrays are updated live per cell, so we cannot use a pointer
   if (.not.(lonly_LTE.or.lonly_nLTE)) then
      allocate(proba_abs_RE_LTE(Nc,n_lambda),  stat=alloc_status)
+     if (alloc_status > 0) call error('Allocation error proba_abs_RE_LTE')
      proba_abs_RE_LTE=0.0
   endif
   if (lRE_nLTE.or.lnRE) then
      allocate(proba_abs_RE_LTE_p_nLTE(Nc,n_lambda), stat=alloc_status)
+     if (alloc_status > 0) call error('Allocation error proba_abs_RE_LTE_p_nLTE')
      proba_abs_RE_LTE_p_nLTE=0.0
   endif
   if (lnRE) then
      allocate(kappa_abs_RE(Nc,n_lambda), proba_abs_RE(Nc,n_lambda), stat=alloc_status)
+     if (alloc_status > 0) call error('Allocation error kappa_abs_RE')
      kappa_abs_RE=0.0 ; proba_abs_RE=0.0
   endif
-  if (alloc_status > 0) call error('Allocation error kappa_abs')
 
   if ((aniso_method==2) .or. (lTemp .and. lMRW)) then
      allocate(tab_g_pos(p_Nc,n_lambda),stat=alloc_status)
@@ -736,7 +739,7 @@ subroutine realloc_step2()
   if (alloc_status > 0) call error('Allocation error kappa')
   kappa=0.0 ; kappa_abs_LTE=0.0
   if (lRE_nLTE) then
-     allocate(kappa_abs_nLTE(p_n_cells,n_lambda2))
+     allocate(kappa_abs_nLTE(p_n_cells,n_lambda2), stat=alloc_status)
      if (alloc_status > 0) call error('Allocation error kappa_abs_nLTE')
      kappa_abs_nLTE=0.0
   endif
