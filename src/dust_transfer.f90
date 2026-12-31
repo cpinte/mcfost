@@ -2439,6 +2439,7 @@ subroutine intensite_pixel_dust(id,ibin,iaz,n_iter_min,n_iter_max,lambda,ipix,jp
   ! the number of sub-pixels in x is 2^(iter-1)
   subpixels = 1
   iter = 1
+  Stokes(:) = 0.0_dp
 
   infinie : do ! loop until convergence
 

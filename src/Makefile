@@ -140,7 +140,11 @@ ifeq ($(SYSTEM), gfortran)
     FC= gfortran
     FFLAGS+= -m64 -cpp -O3 -funroll-loops -ffinite-math-only -fno-trapping-math \
 	     -ffree-line-length-132 -fbacktrace
-    STATIC_FLAGS= -static-libgcc -static-libstdc++ -static-libgfortran -static-libquadmath
+    STATIC_FLAGS= -static-libgcc -static-libstdc++ -static-libgfortran
+    # -static-libquadmath is a driver option of GCC 13 or later: libquadmath stays dynamic with older versions
+    ifeq ($(shell test "$$($(FC) -dumpversion 2>/dev/null | cut -d. -f1)" -ge 13 2>/dev/null && echo yes), yes)
+        STATIC_FLAGS+= -static-libquadmath
+    endif
     DBLFLAG= -fdefault-real-8 -fdefault-double-8
     DEBUGFLAG= -g -fbounds-check -Wunused-variable -Wunused-function -Wuninitialized -fbacktrace
     KNOWN_SYSTEM= yes
