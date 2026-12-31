@@ -34,12 +34,26 @@ jobs:
           gh api --paginate --jq '.[]' $api/comments > "$RUNNER_TEMP/review_comments.json" || true
           gh api --paginate --jq '.[]' $api/reviews > "$RUNNER_TEMP/reviews.json" || true
           python3 .github/scripts/gemini_review_history.py || : > "$RUNNER_TEMP/history.txt"
-          last=$(grep '^last_reviewed=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
+          last=$(grep '^last_reviewed=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2 || true)
+          # Not after a merge from main since the last review (the diff would contain the commits
+          # of main, i.e. the merge base is no longer an ancestor of the reviewed commit), nor if
+          # empty or larger than 150 kB
+          base=$(git merge-base ${{ github.event.pull_request.base.sha }} $head)
           : > "$RUNNER_TEMP/incremental.diff"
-          if [ -n "$last" ] && [ "$last" != "$head" ] && git merge-base --is-ancestor $last $head 2> /dev/null; then
+          if [ -n "$last" ] && [ "$last" != "$head" ] \
+               && git merge-base --is-ancestor $last $head 2> /dev/null \
+               && git merge-base --is-ancestor $base $last 2> /dev/null; then
             git diff -U10 $last $head > "$RUNNER_TEMP/incremental.diff"
-            echo "changes since the last review ($last): $(wc -c < "$RUNNER_TEMP/incremental.diff") bytes"
-            echo "incremental_from=$last" >> $GITHUB_OUTPUT
+            inc_bytes=$(wc -c < "$RUNNER_TEMP/incremental.diff")
+            if [ $inc_bytes -gt 0 ] && [ $inc_bytes -le 150000 ]; then
+              echo "changes since the last review ($last): $inc_bytes bytes"
+              echo "incremental_from=$last" >> $GITHUB_OUTPUT
+            else
+              echo "changes since the last review ($last) not sent: $inc_bytes bytes"
+              : > "$RUNNER_TEMP/incremental.diff"
+            fi
+          elif [ -n "$last" ]; then
+            echo "changes since the last review ($last) not sent: not in the branch, or main merged since"
           fi
           echo "history: $(wc -c < "$RUNNER_TEMP/history.txt") bytes"
         env:

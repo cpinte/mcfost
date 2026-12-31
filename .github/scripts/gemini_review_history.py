@@ -29,11 +29,15 @@ def load(name):
         return []
 
 
+def author(c):
+    return (c.get("user") or {}).get("login", "")  # user is null for deleted accounts
+
+
 # (date, kind, author, location, body)
 items = []
 for c in load("issue_comments"):
     body = c.get("body") or ""
-    login = c["user"]["login"]
+    login = author(c)
     if login == BOT and body.startswith(REVIEW_HEADER):
         items.append((c["created_at"], "review", login, "", body))
     elif c.get("author_association") in TRUSTED:
@@ -41,25 +45,26 @@ for c in load("issue_comments"):
 for c in load("review_comments"):
     if c.get("author_association") in TRUSTED:
         line = c.get("line") or c.get("original_line")
-        items.append((c["created_at"], "comment", c["user"]["login"], f"{c.get('path')}:{line}",
+        items.append((c["created_at"], "comment", author(c), f"{c.get('path')}:{line}",
                       c.get("body") or ""))
 for r in load("reviews"):
     if r.get("author_association") in TRUSTED and r.get("submitted_at") and (r.get("body") or "").strip():
-        items.append((r["submitted_at"], "comment", r["user"]["login"], "", r["body"]))
+        items.append((r["submitted_at"], "comment", author(r), "", r["body"]))
 items.sort(key=lambda it: it[0])
 
 reviews = [i for i, it in enumerate(items) if it[1] == "review"]
 last_reviewed = ""
 if reviews:
-    m = re.search(r"<!-- reviewed-commit: ([0-9a-f]{40}) -->", items[reviews[-1]][4])
+    header = "\n".join(items[reviews[-1]][4].splitlines()[:3])  # not a SHA quoted in the review
+    m = re.search(r"^<!-- reviewed-commit: ([0-9a-f]{40}) -->$", header, re.MULTILINE)
     if m:
         last_reviewed = m.group(1)
 dropped = set(reviews[:-MAX_REVIEWS])
 items = [it for i, it in enumerate(items) if i not in dropped]
 
 entries = []
-for date, kind, author, where, body in items:
-    who = "Previous automated review" if kind == "review" else f"Comment by maintainer {author}"
+for date, kind, login, where, body in items:
+    who = "Previous automated review" if kind == "review" else f"Comment by maintainer {login}"
     if where:
         who += f" on {where}"
     entries.append(f"===== {who}, {date} =====\n{body.strip()}\n")
