@@ -693,7 +693,7 @@ subroutine init_dust_source_fct1(lambda,ibin,iaz)
 
   p_icell = icell1
 
-  !$omp do schedule(static,n_cells/nb_proc)
+  !$omp do schedule(static,max(n_cells/nb_proc,1))
   do icell=1, n_cells
      if (lvariable_dust) p_icell = icell
      factor = photon_energy / volume(icell) * n_az_rt * n_theta_rt ! n_az_rt * n_theta_rt due to virtual subdivision of cells
@@ -772,7 +772,7 @@ subroutine init_dust_source_fct2(lambda,p_lambda,ibin)
   !$omp shared(lsepar_contrib,n_Stokes,nang_ray_tracing_star,nb_proc,tab_albedo_pos,icell1,lvariable_dust) &
   !$omp private(icell,p_icell,dir,iscatt,Q,U,kappa_ext)
   p_icell = icell1
-  !$omp do schedule(static,n_cells/nb_proc)
+  !$omp do schedule(static,max(n_cells/nb_proc,1))
   do icell=1, n_cells
      if (lvariable_dust) p_icell = icell
 
@@ -1122,6 +1122,8 @@ subroutine calc_Isca_rt2(lambda,p_lambda,ibin)
   ! Rotation matrices
 
 
+  ! s11_save is shared: filled by one thread, the implicit barrier of end single protects the loop below
+  !$omp single
   if (.not.lvariable_dust) then   ! we precalculate the s11 as they are all the same
      icell = icell1
      do dir=0,1
@@ -1145,9 +1147,10 @@ subroutine calc_Isca_rt2(lambda,p_lambda,ibin)
         enddo ! iscatt
      enddo ! dir
   endif ! .not.lvariable_dust
+  !$omp end single
 
   p_icell = icell1
-  !$omp do schedule(static, n_cells/nb_proc)
+  !$omp do schedule(static,max(n_cells/nb_proc,1))
   do icell = 1, n_cells
      !$ id = omp_get_thread_num() + 1
      if (lvariable_dust) p_icell = icell

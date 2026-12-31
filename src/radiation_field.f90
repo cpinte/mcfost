@@ -220,7 +220,8 @@ subroutine reset_radiation_field()
      xKJ_abs(:,:) = 0.0_dp
      E0 = 0.0_dp
   endif
-  if (lRE_nLTE .or. lnRE) then
+  ! xJ_abs is also allocated for -output_J_step1 and ProDiMo / ML SEDs: reset whenever allocated
+  if (allocated(xJ_abs)) then
      xJ_abs(:,:,:) = 0.0_dp
      J0 = 0.0_dp
   endif

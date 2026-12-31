@@ -1682,6 +1682,7 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
                        icell = cell_map(i,jj,pk)
                        l_dark_zone(icell) = .true.
                     enddo
+                    l_is_dark_zone = .true.
                     ! proceed to the next cell
                     cycle cell_3D
                  endif
@@ -1707,9 +1708,9 @@ subroutine define_dark_zone(lambda,p_lambda,tau_max,ldiff_approx)
                       lambda=lambda, p_lambda=p_lambda, icell=icell)
                  call physical_length(id,pkt,tau_max,dvol1,flag_sortie)
                  if (.not.flag_sortie) then ! the photon does not exit
-                    ! the cell and those below are in the dark zone
-                    do jj=1,-1
-                       icell = cell_map(i,j,pk)
+                    ! the cell and those above (closer to the midplane) are in the dark zone
+                    do jj=j,-1
+                       icell = cell_map(i,jj,pk)
                        l_dark_zone(icell) = .true.
                     enddo
                     l_is_dark_zone=.true.

@@ -236,7 +236,7 @@ subroutine define_physical_zones()
 
   if (Rmin < 0.0) call error("R_min < 0.0")
   do i=1, n_stars
-     if ( (abs(star(i)%x) < tiny_real).and.(abs(star(i)%x) < tiny_real).and.(abs(star(i)%x) < tiny_real) ) then
+     if ( (abs(star(i)%x) < tiny_real).and.(abs(star(i)%y) < tiny_real).and.(abs(star(i)%z) < tiny_real) ) then
         if (star(i)%r > Rmin) then
            write(*,*) "Rstar =", star(i)%r, "Rmin=", Rmin
            call error("inner disk radius is smaller than stellar radius")

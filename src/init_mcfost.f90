@@ -1664,6 +1664,10 @@ subroutine initialisation_mcfost()
      call read_para(para)
   endif
 
+  ! Dubrulle (2) and Fromang (3) settling divide by the turbulence parameter
+  if ((settling_type >= 2) .and. (alpha <= 0.0)) &
+       call error("settling types 2 and 3 need a viscosity parameter alpha > 0")
+
   if (ldensity_file) call check_density_file_Voronoi_variable_dust()
   if (lphantom_file) call check_phantom_file_variable_dust()
 
