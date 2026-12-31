@@ -7,7 +7,7 @@ module mcfost_env
   ! Release of the code: calendar version year.month.patch (e.g. 2027.3.0, then 2027.3.1) since 2026.12.0,
   ! which follows 4.1.17; independent of the parameter-file format. Must stay on one line, with the value last: the update
   ! check of every released binary reads it from this file on GitHub (grep + awk)
-  character(len=*), parameter :: mcfost_release = "2026.12.0"
+  character(len=*), parameter :: mcfost_release = "2026.12.1"
   ! Parameter-file format: first line of the .para files (read_param.f90) and reference files ref<format>.para
   real, parameter :: mcfost_version = 4.1
   character(len=*), parameter :: para_format = "4.1"   ! mcfost_version as written in the file names
