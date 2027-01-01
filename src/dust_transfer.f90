@@ -39,6 +39,13 @@ module dust_transfer
 
   implicit none
 
+  ! Adaptive sub-pixel sampling of the ray-traced images (intensite_pixel_dust, refine_subpixel)
+  real(kind=dp), parameter, private :: subpixel_precision = 1.e-2_dp ! relative to the pixel intensity
+  real(kind=dp), parameter, private :: f_geo = 0.05_dp ! maximum sub-pixel size / distance to the star
+  real(kind=dp), parameter, private :: c_rim = 3.0_dp  ! geometric criterion for d_proj < c_rim * inner radius
+  integer, parameter, private :: levels_geo_max = 12   ! sub-pixels down to pixel / 4096
+  integer, parameter, private :: levels_split = 3      ! heavy pixels split into 4**3 parallel work items
+
   contains
 
 subroutine init_dust_transfer()
@@ -1933,6 +1940,7 @@ subroutine dust_map(lambda,ibin,iaz)
   real(kind=dp), dimension(n_rad_RT) :: tab_r
   real(kind=dp) :: rmin_RT, rmax_RT, fact_r, r, phi, fact_A, cst_phi
   logical :: lresolved
+  logical, dimension(:,:), allocatable :: lheavy
 
   ! Viewing direction for ray-tracing
   u = tab_u_RT(ibin,iaz) ;  v = tab_v_RT(ibin,iaz) ;  w = tab_w_RT(ibin) ;
@@ -2056,19 +2064,26 @@ subroutine dust_map(lambda,ibin,iaz)
         npix_x_max = npix_x
      endif
 
+     n_iter_min = 2
+     n_iter_max = 6
+
+     ! Pixels refined geometrically around the stars (inner rims): up to ~1e4 rays each, split
+     ! into sub-pixels computed in parallel
+     allocate(lheavy(npix_x_max,npix_y))
+     call heavy_pixels_dust(ibin,iaz,lambda,n_iter_min,n_iter_max,npix_x_max,Icorner,dx,dy,taille_pix,u,v,w,lheavy)
+
      ! Loop over image pixels
      !$omp parallel &
      !$omp default(none) &
      !$omp private(i,j,id) &
-     !$omp shared(Icorner,lambda,pixelcorner,dx,dy,u,v,w,taille_pix,npix_x_max,npix_y,n_iter_min,n_iter_max,ibin,iaz)
+     !$omp shared(Icorner,lambda,pixelcorner,dx,dy,u,v,w,taille_pix,npix_x_max,npix_y,n_iter_min,n_iter_max,ibin,iaz,lheavy)
      id =1 ! For sequential code
-     n_iter_min = 2
-     n_iter_max = 6
 
      !$omp do schedule(dynamic,1)
      do i = 1, npix_x_max ! We only compute half the map if it is symmetric
         !$ id = omp_get_thread_num() + 1
         do j = 1,npix_y
+           if (lheavy(i,j)) cycle
            ! Bottom-left corner of the pixel
            pixelcorner(:,id) = Icorner(:) + (i-1) * dx(:) + (j-1) * dy(:)
            call intensite_pixel_dust(id,ibin,iaz,n_iter_min,n_iter_max,lambda,i,j,pixelcorner(:,id),taille_pix,dx,dy,u,v,w)
@@ -2076,6 +2091,7 @@ subroutine dust_map(lambda,ibin,iaz)
      enddo !i
      !$omp end do
      !$omp end parallel
+     deallocate(lheavy)
   endif ! method
 
   ! Adding stellar contribution
@@ -2406,14 +2422,20 @@ end subroutine find_pixel
 !***********************************************************
 
 subroutine intensite_pixel_dust(id,ibin,iaz,n_iter_min,n_iter_max,lambda,ipix,jpix,pixelcorner,pixelsize,dx,dy,u,v,w)
-  ! Calculates the intensity of a square pixel of arbitrary size, position, and orientation
-  ! par une methode de Ray-tracing
+  ! Intensity of a square pixel of arbitrary size, position and orientation, by ray tracing
   ! (u,v,w) points towards the observer
-  ! TODO: Integration by Romberg method to determine the number of sub-pixels
-  ! necessary
   ! Unit: W.m-2: nu.F_nu
-  ! C. Pinte
-  ! 12/04/07
+  !
+  ! Adaptive quadtree sampling: each sub-pixel is split into 4 independently
+  !  - when it is larger than f_geo * max(d_proj, Rmin), d_proj being the distance of the sub-pixel to
+  !    the projected position of the nearest star: a ray passing at d_proj from a star meets no dust
+  !    closer to it than d_proj, and the structures of the disc (scale height, inner rim) scale with
+  !    the distance to the star. This resolves small inner rims in large pixels, which a flux
+  !    criterion alone can miss entirely (up to levels_geo_max)
+  !  - or when the mean of its 4 children differs from its central ray by more than precision
+  !    (relative), from level n_iter_min-1 to n_iter_max-1 (as the previous uniform 2^k x 2^k
+  !    refinement, but only in the sub-pixels that are not converged)
+  ! n_iter_max = 1: single ray at pixelcorner (log-polar sampling of the SED, dx = dy = 0)
 
   implicit none
 
@@ -2421,81 +2443,21 @@ subroutine intensite_pixel_dust(id,ibin,iaz,n_iter_min,n_iter_max,lambda,ipix,jp
   real(kind=dp), dimension(3), intent(in) :: pixelcorner,dx,dy
   real(kind=dp), intent(in) :: pixelsize,u,v,w
 
-  real(kind=dp), dimension(N_type_flux) :: Stokes, Stokes_old
-
-  real(kind=dp) :: x0,y0,z0,u0,v0,w0, npix2
-  real(kind=dp), dimension(3) :: sdx, sdy
-
-  real(kind=dp), parameter :: precision = 1.e-2_dp
-  integer :: i, j, subpixels, ri, zj, phik, iter, icell
-
-  logical :: lintersect
-
-  ! TODO: there is something weird in this routine !!!
+  real(kind=dp), dimension(N_type_flux) :: Stokes, Stokes_c
+  real(kind=dp) :: u0,v0,w0, side
+  real(kind=dp), dimension(3) :: center
 
   ! Ray tracing: propagating in the other direction
   u0 = -u ; v0 = -v ; w0 = -w
 
-  ! the number of sub-pixels in x is 2^(iter-1)
-  subpixels = 1
-  iter = 1
-  Stokes(:) = 0.0_dp
-
-  infinie : do ! loop until convergence
-
-     npix2 =  real(subpixels)**2
-     Stokes_old(:) = Stokes(:)
-     Stokes(:) = 0.0_dp
-
-     ! Vectors defining sub-pixels
-     sdx(:) = dx(:) / real(subpixels,kind=dp)
-     sdy(:) = dy(:) / real(subpixels,kind=dp)
-
-     ! The observer is outside the grid
-     ri = 2*n_rad ; zj=1 ; phik=1
-
-     ! Loop over sub-pixels that calculates the intensity at the center
-     ! of each sub-pixel
-     do i = 1,subpixels
-        do j = 1,subpixels
-           ! Center of sub-pixel
-           x0 = pixelcorner(1) + (i - 0.5_dp) * sdx(1) + (j-0.5_dp) * sdy(1)
-           y0 = pixelcorner(2) + (i - 0.5_dp) * sdx(2) + (j-0.5_dp) * sdy(2)
-           z0 = pixelcorner(3) + (i - 0.5_dp) * sdx(3) + (j-0.5_dp) * sdy(3)
-
-           ! Go to the grid edge: reverse propagation
-           call move_to_grid(id, x0,y0,z0,u0,v0,w0, icell,lintersect)  !BUG
-
-           if (lintersect) then ! If hitting the grid, potentially have flux
-              ! Flux received in the pixel
-              Stokes(:) = Stokes(:) + integ_ray_dust(lambda,icell,x0,y0,z0,u0,v0,w0)
-           endif
-        enddo !j
-     enddo !i
-     Stokes(:) = Stokes(:) / npix2
-
-     if (iter < n_iter_min) then
-        ! Iterate by default
-        subpixels = subpixels * 2
-     else if (iter >= n_iter_max) then
-        ! Stop to avoid infinite loop
-        ! write(*,*) "Warning : converging pb in ray-tracing"
-        ! write(*,*) " Pixel", ipix, jpix
-        exit infinie
-     else
-        ! Test on the difference
-        if (abs(Stokes(1) - Stokes_old(1)) > precision * Stokes_old(1)) then
-           ! Not converged
-           subpixels = subpixels * 2
-        else
-           ! Converged
-           exit infinie
-        endif
-     endif ! iter
-
-     iter = iter + 1
-
-  enddo infinie
+  if (n_iter_max <= 1) then
+     Stokes = ray_intensity(id,lambda,pixelcorner,u0,v0,w0)
+  else
+     center(:) = pixelcorner(:) + 0.5_dp * (dx(:) + dy(:))
+     side = sqrt(sum(dx(:)**2))
+     Stokes_c = ray_intensity(id,lambda,center,u0,v0,w0)
+     call refine_subpixel(id,lambda,center,dx,dy,side,u0,v0,w0,0,n_iter_min-1,n_iter_max-1,-1.0_dp,Stokes_c,Stokes)
+  endif
 
   ! Take pixel surface into account (in sr)
   Stokes = Stokes * (pixelsize / (distance*pc_to_AU) )**2
@@ -2510,6 +2472,231 @@ subroutine intensite_pixel_dust(id,ibin,iaz,n_iter_min,n_iter_max,lambda,ipix,jp
   return
 
 end subroutine intensite_pixel_dust
+
+!***********************************************************
+
+subroutine heavy_pixels_dust(ibin,iaz,lambda,n_iter_min,n_iter_max,npix_x_max,Icorner,dx,dy,pixelsize,u,v,w,lheavy)
+  ! Pixels of the image (method 2) refined geometrically from the pixel level (pixels around the
+  ! stars, see geometric_refinement): a few pixels with up to ~1e4 rays each, which would
+  ! leave the other threads idle in the pixel loop. Each is split into 4**levels_split sub-pixels,
+  ! refined independently (refine_subpixel) in a parallel loop. lheavy flags these pixels for the
+  ! pixel loop, which skips them.
+  ! Same result as intensite_pixel_dust, except that the flux criterion is not tested above
+  ! levels_split in these pixels (refined at least down to levels_split)
+
+  integer, intent(in) :: ibin, iaz, lambda, n_iter_min, n_iter_max, npix_x_max
+  real(kind=dp), dimension(3), intent(in) :: Icorner, dx, dy
+  real(kind=dp), intent(in) :: pixelsize, u, v, w
+  logical, dimension(npix_x_max,npix_y), intent(out) :: lheavy
+
+  integer, dimension(:), allocatable :: ih, jh
+  real(kind=dp), dimension(:,:), allocatable :: Stokes_item
+  real(kind=dp), dimension(:), allocatable :: tol_pix
+  real(kind=dp), dimension(N_type_flux) :: Stokes_c, Stokes_mean
+  real(kind=dp), dimension(3) :: center, sdx, sdy, pos
+  real(kind=dp) :: u0, v0, w0, side
+  integer :: i, j, n_heavy, n_sub, n_side, ih_item, it, a, b, k, id
+
+  u0 = -u ; v0 = -v ; w0 = -w
+  side = sqrt(sum(dx(:)**2))
+
+  lheavy(:,:) = .false.
+  do i = 1, npix_x_max
+     do j = 1, npix_y
+        center(:) = Icorner(:) + (i-0.5_dp) * dx(:) + (j-0.5_dp) * dy(:)
+        lheavy(i,j) = geometric_refinement(center,side,u0,v0,w0,0)
+     enddo
+  enddo
+  n_heavy = count(lheavy)
+  if (n_heavy == 0) return
+
+  allocate(ih(n_heavy), jh(n_heavy), tol_pix(n_heavy))
+  k = 0
+  do i = 1, npix_x_max
+     do j = 1, npix_y
+        if (lheavy(i,j)) then
+           k = k + 1 ; ih(k) = i ; jh(k) = j
+        endif
+     enddo
+  enddo
+
+  n_side = 2**levels_split
+  n_sub = n_side**2
+  sdx(:) = dx(:) / n_side ; sdy(:) = dy(:) / n_side
+  allocate(Stokes_item(N_type_flux, n_heavy*n_sub))
+
+  !$omp parallel default(none) &
+  !$omp shared(n_heavy,n_sub,n_side,ih,jh,tol_pix,Stokes_item,Icorner,dx,dy,sdx,sdy,side,u0,v0,w0) &
+  !$omp shared(lambda,n_iter_min,n_iter_max) &
+  !$omp private(it,ih_item,a,b,k,center,pos,Stokes_c,Stokes_mean,id)
+  id = 1
+  !$ id = omp_get_thread_num() + 1
+
+  ! Tolerance of each pixel, from the mean of the rays at the centres of its 4 quarters (as in
+  ! refine_subpixel at the pixel level)
+  !$omp do schedule(dynamic,1)
+  do ih_item = 1, n_heavy
+     center(:) = Icorner(:) + (ih(ih_item)-0.5_dp) * dx(:) + (jh(ih_item)-0.5_dp) * dy(:)
+     Stokes_mean(:) = 0.0_dp
+     do k = 1, 4
+        pos(:) = center(:) + (merge(-0.25_dp, 0.25_dp, k <= 2)) * dx(:) + (merge(-0.25_dp, 0.25_dp, mod(k,2) == 1)) * dy(:)
+        Stokes_mean(:) = Stokes_mean(:) + 0.25_dp * ray_intensity(id,lambda,pos,u0,v0,w0)
+     enddo
+     tol_pix(ih_item) = subpixel_precision * abs(Stokes_mean(1))
+  enddo
+  !$omp end do
+
+  !$omp do schedule(dynamic,1)
+  do it = 1, n_heavy * n_sub
+     ih_item = (it-1) / n_sub + 1
+     k = mod(it-1, n_sub)
+     a = k / n_side ; b = mod(k, n_side)
+     center(:) = Icorner(:) + (ih(ih_item)-1) * dx(:) + (jh(ih_item)-1) * dy(:) &
+          + (a+0.5_dp) * sdx(:) + (b+0.5_dp) * sdy(:)
+     Stokes_c(:) = ray_intensity(id,lambda,center,u0,v0,w0)
+     call refine_subpixel(id,lambda,center,sdx,sdy,side/n_side,u0,v0,w0,levels_split,n_iter_min-1,n_iter_max-1, &
+          tol_pix(ih_item),Stokes_c,Stokes_item(:,it))
+  enddo
+  !$omp end do
+  !$omp end parallel
+
+  ! Mean over the sub-pixels, times the pixel solid angle (as in intensite_pixel_dust)
+  do ih_item = 1, n_heavy
+     Stokes_mean(:) = sum(Stokes_item(:,(ih_item-1)*n_sub+1:ih_item*n_sub), dim=2) / n_sub
+     Stokes_mean(:) = Stokes_mean(:) * (pixelsize / (distance*pc_to_AU) )**2
+     if (lsed) then
+        Stokes_ray_tracing(lambda,ih(ih_item),jh(ih_item),ibin,iaz,:,1) = &
+             Stokes_ray_tracing(lambda,ih(ih_item),jh(ih_item),ibin,iaz,:,1) + Stokes_mean(:)
+     else
+        Stokes_ray_tracing(lambda,ih(ih_item),jh(ih_item),ibin,iaz,:,1) = Stokes_mean(:)
+     endif
+  enddo
+
+  deallocate(ih, jh, tol_pix, Stokes_item)
+
+end subroutine heavy_pixels_dust
+
+!***********************************************************
+
+function ray_intensity(id,lambda,pos,u0,v0,w0) result(Stokes)
+  ! Specific intensity (all Stokes parameters and contributions) of the ray arriving at pos
+  ! (outside the grid, on the observer side), propagating backwards along (u0,v0,w0)
+
+  integer, intent(in) :: id, lambda
+  real(kind=dp), dimension(3), intent(in) :: pos
+  real(kind=dp), intent(in) :: u0,v0,w0
+  real(kind=dp), dimension(N_type_flux) :: Stokes
+
+  real(kind=dp) :: x0,y0,z0
+  integer :: icell
+  logical :: lintersect
+
+  Stokes(:) = 0.0_dp
+  x0 = pos(1) ; y0 = pos(2) ; z0 = pos(3)
+  call move_to_grid(id, x0,y0,z0,u0,v0,w0, icell,lintersect)
+  if (lintersect) Stokes(:) = integ_ray_dust(lambda,icell,x0,y0,z0,u0,v0,w0)
+
+end function ray_intensity
+
+!***********************************************************
+
+recursive subroutine refine_subpixel(id,lambda,center,sdx,sdy,side,u0,v0,w0,level,level_min,level_max, &
+     tol_in,Stokes_c,Stokes)
+  ! Mean intensity of the sub-pixel of centre center, edge vectors sdx, sdy (length side) at
+  ! depth level of the quadtree, given the intensity Stokes_c of its central ray.
+  ! tol_in: tolerance on the intensity of the sub-pixel, precision x intensity of the whole pixel
+  ! (the error of the pixel stays within precision, and dark sub-pixels of a bright pixel are not
+  ! refined for nothing); < 0 for the pixel itself (level 0): set from the mean of its 4 children
+
+  integer, intent(in) :: id, lambda, level, level_min, level_max
+  real(kind=dp), dimension(3), intent(in) :: center, sdx, sdy
+  real(kind=dp), intent(in) :: side, u0,v0,w0, tol_in
+  real(kind=dp), dimension(N_type_flux), intent(in) :: Stokes_c
+  real(kind=dp), dimension(N_type_flux), intent(out) :: Stokes
+
+  real(kind=dp), dimension(N_type_flux,4) :: Stokes_child
+  real(kind=dp), dimension(N_type_flux) :: Stokes_mean, Stokes_sub
+  real(kind=dp), dimension(3,4) :: child_center
+  real(kind=dp) :: tol
+  integer :: k
+  logical :: lgeo
+
+  lgeo = geometric_refinement(center,side,u0,v0,w0,level)
+
+  if ((.not.lgeo) .and. (level >= level_max)) then
+     Stokes(:) = Stokes_c(:)
+     return
+  endif
+
+  ! Children: centres of the 4 quarters
+  do k=1,4
+     child_center(:,k) = center(:) + (merge(-0.25_dp, 0.25_dp, k <= 2)) * sdx(:) &
+          + (merge(-0.25_dp, 0.25_dp, mod(k,2) == 1)) * sdy(:)
+     Stokes_child(:,k) = ray_intensity(id,lambda,child_center(:,k),u0,v0,w0)
+  enddo
+  Stokes_mean(:) = 0.25_dp * sum(Stokes_child, dim=2)
+  tol = tol_in
+  if (tol < 0.0_dp) tol = subpixel_precision * abs(Stokes_mean(1))
+
+  if (.not.lgeo) then
+     if ((level+1 >= level_min) .and. (abs(Stokes_mean(1) - Stokes_c(1)) <= tol)) then
+        Stokes(:) = Stokes_mean(:) ! converged: mean of the 4 children
+        return
+     endif
+  endif
+
+  ! Recursion into each quarter, with its central ray already computed
+  Stokes(:) = 0.0_dp
+  do k=1,4
+     call refine_subpixel(id,lambda,child_center(:,k),0.5_dp*sdx,0.5_dp*sdy,0.5_dp*side,u0,v0,w0, &
+          level+1,level_min,level_max,tol,Stokes_child(:,k),Stokes_sub)
+     Stokes(:) = Stokes(:) + 0.25_dp * Stokes_sub(:)
+  enddo
+
+end subroutine refine_subpixel
+
+!***********************************************************
+
+logical function geometric_refinement(center,side,u0,v0,w0,level)
+  ! Geometric refinement criterion of a sub-pixel (centre center, edge length side, ray
+  ! direction (u0,v0,w0)): true if it is larger than f_geo * max(d_proj, R_in) while d_proj < c_rim * R_in
+  ! for the inner radius R_in of a region, d_proj being the distance of the sub-pixel to the nearest
+  ! star projected on the sky. A ray passing at d_proj from a star meets no dust closer to it than
+  ! d_proj: near an inner rim or a cavity wall, the pixel can contain a structure much smaller than
+  ! itself that the flux criterion alone can miss. Elsewhere the flux criterion applies
+
+  real(kind=dp), dimension(3), intent(in) :: center
+  real(kind=dp), intent(in) :: side, u0,v0,w0
+  integer, intent(in) :: level
+
+  real(kind=dp), dimension(3) :: d
+  real(kind=dp) :: d_proj, d_proj_min
+  integer :: i_star, i_region
+
+  geometric_refinement = .false.
+  if (level >= levels_geo_max) return
+
+  d_proj_min = huge(1.0_dp)
+  do i_star = 1, n_stars
+     d(1) = star(i_star)%x - center(1)
+     d(2) = star(i_star)%y - center(2)
+     d(3) = star(i_star)%z - center(3)
+     d_proj = sqrt(max(sum(d**2) - (d(1)*u0 + d(2)*v0 + d(3)*w0)**2, 0.0_dp))
+     d_proj_min = min(d_proj_min, d_proj)
+  enddo
+  if (n_stars < 1) d_proj_min = sqrt(max(sum(center**2) - (center(1)*u0 + center(2)*v0 + center(3)*w0)**2, 0.0_dp))
+  d_proj_min = max(d_proj_min - side * sqrt(0.5_dp), 0.0_dp) ! nearest point of the sub-pixel
+
+  do i_region = 1, n_regions
+     if (d_proj_min < c_rim * regions(i_region)%Rmin) then
+        if (side > f_geo * max(d_proj_min, regions(i_region)%Rmin)) then
+           geometric_refinement = .true.
+           return
+        endif
+     endif
+  enddo
+
+end function geometric_refinement
 
 !***********************************************************
 

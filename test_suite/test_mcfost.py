@@ -1336,6 +1336,37 @@ def test_pinte2009_temperature(case, opt):
         assert np.all(abs(ratio - 1) < 0.25), f"temperature at R = {R} au differs from {code}"
 
 
+def test_image_inner_rim():
+    # Images of a disc whose inner rim (0.1 au) is much smaller than a pixel (3.6 au): the
+    # pixels near the star must be sub-divided finely enough to resolve the rim. Pinte et al.
+    # (2009) disc, tau = 1e3, 1 um, thermal emission (ray traced, no Monte Carlo noise for a
+    # given temperature) integrated over the image, compared with an image zoomed 450 times
+    # (2 au field, rim resolved, within 0.3 % of the same image without adaptive sub-pixels).
+    # Without the geometric refinement near the rim, the rim was missed or over-weighted:
+    # 6e-5 to 0.3 of the zoomed flux at 3 inclinations (January 2027); now within 1 %.
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "Pinte2009_inner_rim"
+    clean_results(root_dir)
+    os.makedirs(root_dir, exist_ok=True)
+    para = root_dir+"/rim.para"
+    make_para("benchmarks/Pinte2009/Pinte2009_tau=1e3.para", para,
+              {"nbr_photons_eq_th": set_first_value("1.28e5"),
+               "compute temperature?": set_first_values("T F F"),
+               "RT: imin, imax, n_incl": set_first_values("0. 90. 3")})
+    run_mcfost(para, root_dir, "-star_bb")
+    run_mcfost(para, root_dir, "-star_bb -img 1.0")
+    os.rename(root_dir+"/data_1.0", root_dir+"/data_1.0_coarse")
+    run_mcfost(para, root_dir, "-star_bb -img 1.0 -zoom 450")
+
+    # (Stokes + contributions, az, incl, y, x), thermal emission is the 7th image
+    coarse = fits.getdata(output_file(root_dir+"/data_1.0_coarse/RT.fits.gz")).astype(np.float64)
+    zoom = fits.getdata(output_file(root_dir+"/data_1.0/RT.fits.gz")).astype(np.float64)
+    ratio = coarse[6,0].sum(axis=(-2,-1)) / zoom[6,0].sum(axis=(-2,-1))
+    print("1 um thermal flux, coarse / zoomed image:", ratio)
+    assert np.all(abs(ratio - 1) < 0.03), "inner rim not resolved in the 1 um image"
+
+
 def test_sublimation_image():
     # An image run after a temperature run with dust sublimation must read back
     # the sublimation radius and use the same inner radius as the temperature run
