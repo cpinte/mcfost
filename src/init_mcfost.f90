@@ -2200,7 +2200,7 @@ subroutine display_help()
   write(*,*) "        : -output_J"
   write(*,*) "        : -output_UV_field"
   write(*,*) "        : -radiation_pressure : radiation pressure on each grain size, computed in the"
-  write(*,*) "                                temperature step (data_th/radiation_pressure.fits.gz)"
+  write(*,*) "                                temperature step (data_th/radiation_pressure.fits)"
   write(*,*) "        : -puffed_up_rim  <h rim / h0> <r> <delta_r>"
   write(*,*) "        : -density_file or -df <density_file>"
   write(*,*) "        : -sigma_file or -sigma <surface_density_file>"

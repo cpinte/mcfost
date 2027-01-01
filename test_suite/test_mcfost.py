@@ -726,7 +726,7 @@ def test_radiation_pressure():
     r = lam[1] / lam[0] ; dlnl = np.sqrt(r) - 1.0/np.sqrt(r) # default logarithmic grid
     J = fits.getdata(d+"data_th/J_step1.fits.gz").astype(float) # lambda 4 pi J_lambda
     pred = np.tensordot(kappa_pr * dlnl, J, axes=(0,0)) / 299792458.0
-    rp = fits.open(d+"data_th/radiation_pressure.fits.gz")
+    rp = fits.open(d+"data_th/radiation_pressure.fits")
     a = rp[0].data[:,0].astype(float) # (3: R, phi, z, nz, n_rad)
     amag = np.sqrt((a**2).sum(axis=0))
     m = pred > 0
@@ -750,7 +750,7 @@ def test_radiation_pressure():
     d = root_dir+"/envelope/"
     grid = fits.getdata(d+"data_disk/grid.fits.gz")[:,0]
     R, z = grid[0], grid[1] ; dist = np.sqrt(R**2 + z**2)
-    F = fits.open(d+"data_th/radiation_pressure.fits.gz")[3].data.astype(float) # (3, n_theta, n_rad)
+    F = fits.open(d+"data_th/radiation_pressure.fits")[3].data.astype(float) # (3, n_theta, n_rad)
     F_r = (F[0]*R + F[2]*z) / dist
     sigma = 5.670374419e-8 ; Rsun = 6.957e8 ; AU = 1.495978707e11
     L = 4*np.pi * (2.0*Rsun)**2 * sigma * 4000.0**4
@@ -771,7 +771,7 @@ def test_radiation_pressure():
     run_mcfost(para, root_dir+"/thick_no_mrw", "-star_bb -radiation_pressure -no_mrw", timeout=300)
     grid = fits.getdata(root_dir+"/thick/data_disk/grid.fits.gz")[:,0]
     R, z = grid[0], grid[1] ; dist = np.sqrt(R**2 + z**2)
-    F = {d: fits.open(root_dir+"/"+d+"/data_th/radiation_pressure.fits.gz")[3].data.astype(float)
+    F = {d: fits.open(root_dir+"/"+d+"/data_th/radiation_pressure.fits")[3].data.astype(float)
          for d in ["thick", "thick_no_mrw"]}
     F_r = {d: (F[d][0]*R + F[d][2]*z) / dist for d in F}
     # attenuation of the flux, relative to the unattenuated upper layers

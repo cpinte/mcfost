@@ -2439,6 +2439,8 @@ subroutine write_radiation_pressure()
   if (status > 0) call error("Allocation error in write_radiation_pressure")
   acc = 0.0 ; beta = 0.0 ; mask = 0 ; Fbol = 0.0
 
+  !$omp parallel do schedule(static) default(shared) &
+  !$omp private(icell, p, cos_phi, sin_phi, gc, istar, d, dist, g, g2, a_cell, b)
   do icell=1, n_cells
      ! Cell centre [au] and local basis
      if (lVoronoi) then
@@ -2476,8 +2478,9 @@ subroutine write_radiation_pressure()
         if (g2 > tiny_dp) beta(icell,b) = real(-sum(a_cell(:,b) * g(:)) / g2)
      enddo
   enddo
+  !$omp end parallel do
 
-  filename = trim(data_dir)//"/radiation_pressure.fits.gz"
+  filename = trim(data_dir)//"/radiation_pressure.fits" ! uncompressed: gzip of float data is slow and saves little
   write(*,*) "Writing "//trim(filename)
 
   status = 0
