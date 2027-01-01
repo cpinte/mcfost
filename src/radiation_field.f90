@@ -12,7 +12,7 @@ module radiation_field
   implicit none
 
   public :: J0, xJ_abs, xN_abs, xKJ_abs, E0
-  public :: Flambda_acc, Cpr_Frad, m_Frad, n_Frad_bins, init_radiation_pressure
+  public :: Flambda_acc, save_radiation_pressure_walk, Cpr_Frad, m_Frad, n_Frad_bins, init_radiation_pressure
   public :: save_radiation_field, allocate_radiation_field_step1, allocate_radiation_field_step2, &
        deallocate_radiation_field, reset_radiation_field
 
@@ -150,16 +150,69 @@ end subroutine save_radiation_field
 !*************************************************************************************
 
 subroutine save_radiation_pressure(id,lambda,icell, lE, x0,y0,z0, x1,y1,z1, u,v,w)
-  ! Flux vector of the path segment (length x energy x direction), per wavelength.
-  ! On the cylindrical and spherical grids, the direction is projected on the local (R, phi, z) basis
-  ! at the middle of the segment; in 2D, the cell is mirrored in the midplane: z component of the
-  ! flux counted away from the midplane (sign of z)
+  ! Flux vector of the path segment (length x energy x direction), per wavelength
 
   integer, intent(in) :: id, lambda, icell
   real(kind=dp), intent(in) :: lE, x0,y0,z0, x1,y1,z1, u,v,w
 
-  real(kind=dp) :: xm, ym, zm, rm, cos_phi, sin_phi, dir(3)
+  real(kind=dp) :: dir(3)
   integer :: k
+
+  call flux_basis(x0,y0,z0, x1,y1,z1, u,v,w, dir)
+  dir(:) = lE * dir(:)
+
+  do k=1, 3
+     !$omp atomic
+     Flambda_acc(k,lambda,icell) = Flambda_acc(k,lambda,icell) + dir(k)
+  enddo
+
+  return
+
+end subroutine save_radiation_pressure
+
+!*************************************************************************************
+
+subroutine save_radiation_pressure_walk(icell, E, x0,y0,z0, x1,y1,z1, w_lambda)
+  ! Modified random walk: the sum of (length x direction) over the paths of the walk is the
+  ! displacement (x1 - x0), exactly. Over a visit of the cell, walks and explicit segments add up
+  ! to (exit point - entry point), as for the explicit paths: the bolometric flux is unbiased.
+  ! The displacement is shared between the wavelengths with the weights of the diffusion flux,
+  ! w_lambda (dB/dT / chi_tr, normalised, see MRW_flux_weights)
+
+  integer, intent(in) :: icell
+  real(kind=dp), intent(in) :: E, x0,y0,z0, x1,y1,z1
+  real(kind=dp), dimension(n_lambda), intent(in) :: w_lambda
+
+  real(kind=dp) :: dir(3), dx, dy, dz
+  integer :: k, lambda
+
+  dx = x1 - x0 ; dy = y1 - y0 ; dz = z1 - z0
+  call flux_basis(x0,y0,z0, x1,y1,z1, dx,dy,dz, dir)
+  dir(:) = E * dir(:)
+
+  do lambda=1, n_lambda
+     if (w_lambda(lambda) <= 0.0_dp) cycle
+     do k=1, 3
+        !$omp atomic
+        Flambda_acc(k,lambda,icell) = Flambda_acc(k,lambda,icell) + w_lambda(lambda) * dir(k)
+     enddo
+  enddo
+
+  return
+
+end subroutine save_radiation_pressure_walk
+
+!*************************************************************************************
+
+subroutine flux_basis(x0,y0,z0, x1,y1,z1, u,v,w, dir)
+  ! Vector (u,v,w) in the basis of the flux estimator: (x, y, z) on Voronoi meshes, local
+  ! (R, phi, z) at the middle of the segment on the cylindrical and spherical grids; in 2D, the cell
+  ! is mirrored in the midplane: z component counted away from the midplane (sign of z)
+
+  real(kind=dp), intent(in) :: x0,y0,z0, x1,y1,z1, u,v,w
+  real(kind=dp), intent(out) :: dir(3)
+
+  real(kind=dp) :: xm, ym, zm, rm, cos_phi, sin_phi
 
   if (lVoronoi) then
      dir(1) = u ; dir(2) = v ; dir(3) = w
@@ -178,16 +231,10 @@ subroutine save_radiation_pressure(id,lambda,icell, lE, x0,y0,z0, x1,y1,z1, u,v,
      dir(3) = w
      if ((.not.l3D) .and. (zm < 0.0_dp)) dir(3) = -w
   endif
-  dir(:) = lE * dir(:)
-
-  do k=1, 3
-     !$omp atomic
-     Flambda_acc(k,lambda,icell) = Flambda_acc(k,lambda,icell) + dir(k)
-  enddo
 
   return
 
-end subroutine save_radiation_pressure
+end subroutine flux_basis
 
 !*************************************************************************************
 
