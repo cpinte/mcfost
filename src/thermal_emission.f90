@@ -1051,7 +1051,7 @@ subroutine MRW_flux_weights(id, icell, d, lband, w_lambda)
   real(kind=dp) :: frac, chi_cut, wgt, total
 
   w_lambda(:) = 0.0_dp
-  if ((.not.allocated(chi_tr_MRW)) .or. (.not.allocated(dB_dT_MRW))) return
+  if ((.not.allocated(chi_tr_MRW)) .or. (.not.allocated(dB_dT_MRW))) call error("MRW_flux_weights: MRW tables not allocated")
   p_icell = merge(icell, icell1, lvariable_dust)
   call Temp_LTE(id, icell, Ti, Temp, frac)
   T2 = min(max(Ti, 2), n_T)
