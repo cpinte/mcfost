@@ -36,7 +36,7 @@ module radiation_field
   ! Components: (R, phi, z) on the cylindrical and spherical grids, (x, y, z) on Voronoi meshes
   integer :: n_Frad_bins = 0
   real(kind=dp), dimension(:,:,:), allocatable :: Flambda_acc ! 3, n_lambda, n_cells: length x energy x direction
-  real(kind=dp), dimension(:,:), allocatable :: Cpr_Frad ! n_Frad_bins, n_lambda [m^2]
+  real(kind=dp), dimension(:,:), allocatable :: Cpr_Frad ! n_lambda, n_Frad_bins [m^2]
   real(kind=dp), dimension(:), allocatable :: m_Frad ! n_Frad_bins, grain mass [kg]
   ! Sizes of the bins [mum] when they are not the grain sizes: phantom dust types (set by SPH_to_Voronoi,
   ! sizes after the porosity and fluffyness adjustments); not allocated: one bin per grain size
@@ -279,10 +279,11 @@ subroutine init_radiation_pressure()
   ! Radiation pressure cross sections C_pr = C_abs + (1-g) C_sca and masses of the bins.
   ! One bin per grain size, or, for phantom models with dust types, one bin per dust type: C_pr and
   ! the mass are interpolated in log-log at the size of the dust type, between the grains of the
-  ! first dust population (extrapolated with the last interval outside).
+  ! first dust population. Outside the grain sizes, the efficiency Q_pr and the grain density of the
+  ! nearest grain are kept (C_pr ~ a^2, m ~ a^3): bounded, approximate (warning).
   ! Called at the start of each temperature calculation, once the grain properties are known
 
-  integer :: l, k, k1, k2, lambda, alloc_status
+  integer :: l, k, k1, k2, ke, lambda, alloc_status
   real(kind=dp) :: f, log_a
 
   if (.not.lradiation_pressure) return
@@ -293,13 +294,13 @@ subroutine init_radiation_pressure()
      n_Frad_bins = n_grains_tot
   endif
   if (allocated(Cpr_Frad)) deallocate(Cpr_Frad, m_Frad)
-  allocate(Cpr_Frad(n_Frad_bins,n_lambda), m_Frad(n_Frad_bins), stat=alloc_status)
+  allocate(Cpr_Frad(n_lambda,n_Frad_bins), m_Frad(n_Frad_bins), stat=alloc_status)
   if (alloc_status > 0) call error('Allocation error Cpr_Frad')
 
   if (.not.allocated(a_Frad_bins)) then
      do lambda=1, n_lambda
         do l=1, n_Frad_bins
-           Cpr_Frad(l,lambda) = Cpr(l,lambda) * 1.0e-12_dp ! mum^2 -> m^2
+           Cpr_Frad(lambda,l) = Cpr(l,lambda) * 1.0e-12_dp ! mum^2 -> m^2
         enddo
      enddo
      do l=1, n_Frad_bins
@@ -313,14 +314,21 @@ subroutine init_radiation_pressure()
            if (abs(a_Frad_bins(l) / r_grain(k1) - 1.0_dp) > 1.0e-3_dp) &
                 call warning("radiation pressure: single grain size in the parameter file, used for every dust type")
            do lambda=1, n_lambda
-              Cpr_Frad(l,lambda) = Cpr(k1,lambda) * 1.0e-12_dp
+              Cpr_Frad(lambda,l) = Cpr(k1,lambda) * 1.0e-12_dp
            enddo
            m_Frad(l) = M_grain(k1) * 1.0e-3_dp
            cycle
         endif
         if ((a_Frad_bins(l) < r_grain(k1)) .or. (a_Frad_bins(l) > r_grain(k2))) then
            write(*,*) "WARNING: radiation pressure: dust type", l, "of size", real(a_Frad_bins(l)), "mum"
-           write(*,*) "is outside the grain sizes of the parameter file: cross sections extrapolated"
+           write(*,*) "is outside the grain sizes of the parameter file: Q_pr of the nearest grain size used"
+           ke = merge(k1, k2, a_Frad_bins(l) < r_grain(k1))
+           f = a_Frad_bins(l) / r_grain(ke)
+           do lambda=1, n_lambda
+              Cpr_Frad(lambda,l) = Cpr(ke,lambda) * f**2 * 1.0e-12_dp
+           enddo
+           m_Frad(l) = M_grain(ke) * f**3 * 1.0e-3_dp
+           cycle
         endif
         log_a = log(a_Frad_bins(l))
         k = k1
@@ -329,7 +337,7 @@ subroutine init_radiation_pressure()
         enddo
         f = (log_a - log(r_grain(k))) / (log(r_grain(k+1)) - log(r_grain(k)))
         do lambda=1, n_lambda
-           Cpr_Frad(l,lambda) = exp(log(Cpr(k,lambda)) + f * (log(Cpr(k+1,lambda)) - log(Cpr(k,lambda)))) * 1.0e-12_dp
+           Cpr_Frad(lambda,l) = exp(log(Cpr(k,lambda)) + f * (log(Cpr(k+1,lambda)) - log(Cpr(k,lambda)))) * 1.0e-12_dp
         enddo
         m_Frad(l) = exp(log(M_grain(k)) + f * (log(M_grain(k+1)) - log(M_grain(k)))) * 1.0e-3_dp
      enddo
@@ -379,8 +387,9 @@ subroutine radiation_acceleration(icell, norm, acc)
 
   integer :: b
 
+  acc = matmul(Flambda_acc(:,:,icell), Cpr_Frad) ! (3, n_lambda) x (n_lambda, n_Frad_bins)
   do b=1, n_Frad_bins
-     acc(:,b) = matmul(Flambda_acc(:,:,icell), Cpr_Frad(b,:)) * norm / m_Frad(b)
+     acc(:,b) = acc(:,b) * (norm / m_Frad(b))
   enddo
 
   return

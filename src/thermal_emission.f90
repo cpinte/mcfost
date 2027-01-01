@@ -30,7 +30,7 @@ module thermal_emission
        repartition_wl_em, repartition_energie, allocate_thermal_energy, set_min_temperature, &
        reset_temperature, reset_thermal_state, &
        init_MRW_opacities, compute_MRW_opacities, eval_MRW_opacities_at_T, &
-       compute_MRW_band_opacities, im_reemission_LTE_band, MRW_flux_weights
+       compute_MRW_band_opacities, im_reemission_LTE_band, MRW_flux_weights, save_radiation_pressure_MRW
 
   private
 
@@ -1051,6 +1051,7 @@ subroutine MRW_flux_weights(id, icell, d, lband, w_lambda)
   real(kind=dp) :: frac, chi_cut, wgt, total
 
   w_lambda(:) = 0.0_dp
+  if ((.not.allocated(chi_tr_MRW)) .or. (.not.allocated(dB_dT_MRW))) return
   p_icell = merge(icell, icell1, lvariable_dust)
   call Temp_LTE(id, icell, Ti, Temp, frac)
   T2 = min(max(Ti, 2), n_T)
@@ -1073,6 +1074,26 @@ subroutine MRW_flux_weights(id, icell, d, lband, w_lambda)
   if (total > tiny_dp) w_lambda(:) = w_lambda(:) / total
 
 end subroutine MRW_flux_weights
+
+!********************************************************************
+
+subroutine save_radiation_pressure_MRW(id, icell, d, lband, E, x0,y0,z0, x1,y1,z1)
+  ! Radiation pressure estimator of a walk of radius d [AU] from (x0,y0,z0) to (x1,y1,z1), packet
+  ! energy E: displacement shared between the wavelengths with the diffusion flux weights
+  ! (lband: thick band only, frequency cutoff)
+
+  use radiation_field, only : save_radiation_pressure_walk
+
+  integer, intent(in) :: id, icell
+  real(kind=dp), intent(in) :: d, E, x0,y0,z0, x1,y1,z1
+  logical, intent(in) :: lband
+
+  real(kind=dp), dimension(n_lambda) :: w_lambda
+
+  call MRW_flux_weights(id, icell, d, lband, w_lambda)
+  call save_radiation_pressure_walk(icell, E, x0,y0,z0, x1,y1,z1, w_lambda)
+
+end subroutine save_radiation_pressure_MRW
 
 !********************************************************************
 

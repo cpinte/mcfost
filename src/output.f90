@@ -2434,6 +2434,10 @@ subroutine write_radiation_pressure()
   real(kind=dp), dimension(:,:), allocatable :: a_cell
   real, dimension(:), allocatable :: a_bins
 
+  ! FITS element counts are default integers
+  if (int(n_cells,kind=int64) * n_Frad_bins * 3 > huge(nelements)) &
+       call error("radiation pressure: too many cells x bins for the FITS file", &
+       msg2="use fewer grain sizes, or dust types")
   allocate(acc(n_cells,n_Frad_bins,3), beta(n_cells,n_Frad_bins), mask(n_cells), Fbol(n_cells,3), &
        a_cell(3,n_Frad_bins), a_bins(n_Frad_bins), stat=status)
   if (status > 0) call error("Allocation error in write_radiation_pressure")

@@ -1586,8 +1586,8 @@ subroutine propagate_packet(id, pkt)
        mrw_chain_mode, z_extrap_MRW, lmrw_after_abs, lmrw_cutoff, gamma_cut_MRW, make_MRW_step_cutoff, &
        n_MRW_walks, n_MRW_leaks
   use thermal_emission, only : compute_MRW_opacities, im_reemission_LTE, compute_MRW_band_opacities, &
-       im_reemission_LTE_band, chi_tr_MRW, MRW_flux_weights
-  use radiation_field, only : xKJ_abs, xN_abs, save_radiation_pressure_walk
+       im_reemission_LTE_band, chi_tr_MRW, save_radiation_pressure_MRW
+  use radiation_field, only : xKJ_abs, xN_abs
 
   integer, intent(in) :: id
   type(photon_packet), intent(inout) :: pkt
@@ -1596,7 +1596,6 @@ subroutine propagate_packet(id, pkt)
   real(kind=dp) :: u1,v1,w1, phi, cospsi
   real(kind=dp) :: d, d_step, chi_trans_cell, kappa_abs_ref, ct, sigma_leak
   real(kind=dp) :: x_w, y_w, z_w ! start of a walk, for the radiation pressure estimator
-  real(kind=dp), dimension(n_lambda) :: w_MRW ! spectral weights of the walk flux (radiation pressure)
   logical :: lmrw_done, lleak
   integer :: step_count
   integer :: igrain, itheta
@@ -1661,10 +1660,9 @@ subroutine propagate_packet(id, pkt)
                     ! Continuous path-length absorption deposition of the thick band
                     xKJ_abs(icell, id) = xKJ_abs(icell, id) + kappa_abs_ref * ct * Stokes(1)
                     if (lsave_n_packet_per_cell) xN_abs(icell, 1, id) = xN_abs(icell, 1, id) + 1.0_dp
-                    if (lradiation_pressure) then ! thick band
-                       call MRW_flux_weights(id, icell, d_step, .true., w_MRW)
-                       call save_radiation_pressure_walk(icell, Stokes(1), x_w,y_w,z_w, x,y,z, w_MRW)
-                    endif
+                    ! thick band
+                    if (lradiation_pressure) call save_radiation_pressure_MRW(id, icell, d_step, .true., &
+                         Stokes(1), x_w,y_w,z_w, x,y,z)
 
                     ! Wavelength at the updated temperature: thin band after a leak (the packet is then
                     ! transported explicitly), thick band after an escape through the sphere surface
@@ -1702,10 +1700,8 @@ subroutine propagate_packet(id, pkt)
                     ! Continuous path-length absorption deposition (matching save_radiation_field)
                     xKJ_abs(icell, id) = xKJ_abs(icell, id) + kappa_abs_ref * ct * Stokes(1)
                     if (lsave_n_packet_per_cell) xN_abs(icell, 1, id) = xN_abs(icell, 1, id) + 1.0_dp
-                    if (lradiation_pressure) then
-                       call MRW_flux_weights(id, icell, d_step, .false., w_MRW)
-                       call save_radiation_pressure_walk(icell, Stokes(1), x_w,y_w,z_w, x,y,z, w_MRW)
-                    endif
+                    if (lradiation_pressure) call save_radiation_pressure_MRW(id, icell, d_step, .false., &
+                         Stokes(1), x_w,y_w,z_w, x,y,z)
 
                     lmrw_done = .true.
                     n_MRW_walks(id) = n_MRW_walks(id) + 1
