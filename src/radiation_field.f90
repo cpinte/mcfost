@@ -224,7 +224,7 @@ subroutine path_integral_basis(x0,y0,z0, x1,y1,z1, dir)
   ! (x1,y1,z1) [same unit as the positions], for the cylindrical and spherical grids. Summed over the
   ! paths in a cell, they give the volume integral of the flux components on the local basis:
   !   R   : int e_R . dr = R1 - R0 (e_R = grad R): exact, no curvature bias, odd under reversal
-  !   phi : int e_phi . dr = int (x dy - y dx) / R = L [asinh(t/b)]_t0^t1 along the line,
+  !   phi : int e_phi . dr = int (x dy - y dx) / R = L [asinh(t/b)]_t0^t1 = L [ln(t + R)]_t0^t1 along the line,
   !         L = x e_y - y e_x (constant), b = |L|, t = x e_x + y e_y, e: horizontal direction
   !   z   : z1 - z0 in 3D; in 2D, the cell is mirrored in the midplane: int sign(z) dz = |z1| - |z0|
   !         (exact when the segment crosses the midplane)
@@ -232,10 +232,13 @@ subroutine path_integral_basis(x0,y0,z0, x1,y1,z1, dir)
   real(kind=dp), intent(in) :: x0,y0,z0, x1,y1,z1
   real(kind=dp), intent(out) :: dir(3)
 
-  real(kind=dp) :: dx, dy, q, ex, ey, L, b, t0
+  real(kind=dp) :: dx, dy, q, ex, ey, L, b, t0, t1, R0, R1, f0, f1
 
-  dir(1) = sqrt(x1*x1 + y1*y1) - sqrt(x0*x0 + y0*y0)
+  R0 = sqrt(x0*x0 + y0*y0) ; R1 = sqrt(x1*x1 + y1*y1)
+  dir(1) = R1 - R0
 
+  ! phi: asinh(t/b) = ln((t + R)/b) with R = sqrt(b^2 + t^2): L ln((t1 + R1) / (t0 + R0)),
+  ! t + R written b^2 / (R - t) for t < 0 (no cancellation)
   dx = x1 - x0 ; dy = y1 - y0
   q = sqrt(dx*dx + dy*dy)
   dir(2) = 0.0_dp
@@ -243,9 +246,21 @@ subroutine path_integral_basis(x0,y0,z0, x1,y1,z1, dir)
      ex = dx / q ; ey = dy / q
      L = x0 * ey - y0 * ex
      b = abs(L)
-     t0 = x0 * ex + y0 * ey
-     ! b -> 0 (line through the axis): the integral tends to 0; guard against (t0 + q) / b overflowing
-     if (b > 1.0e-100_dp * max(abs(t0) + q, 1.0_dp)) dir(2) = L * (asinh((t0 + q) / b) - asinh(t0 / b))
+     t0 = x0 * ex + y0 * ey ; t1 = t0 + q
+     ! b -> 0 (line through the axis): the integral tends to 0
+     if (b > 1.0e-100_dp * max(abs(t0) + q, 1.0_dp)) then
+        if (t0 >= 0.0_dp) then
+           f0 = t0 + R0
+        else
+           f0 = b*b / (R0 - t0)
+        endif
+        if (t1 >= 0.0_dp) then
+           f1 = t1 + R1
+        else
+           f1 = b*b / (R1 - t1)
+        endif
+        dir(2) = L * log(f1 / f0)
+     endif
   endif
 
   if (l3D) then
