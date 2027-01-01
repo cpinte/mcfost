@@ -159,13 +159,15 @@ contains
   subroutine run_mcfost_phantom(np,nptmass,ntypes,ndusttypes,dustfluidtype, &
        npoftype,xyzh,vxyzu,iphase,grainsize,graindens,dustfrac,massoftype,&
        xyzmh_ptmass,vxyz_ptmass,hfact,umass,utime,udist,ndudt,dudt,compute_Frad,SPH_limits,&
-       Tphantom, n_packets,mu_gas,ierr,write_T_files,ISM,T_gas,apr_level,use_apr)
+       Tphantom, n_packets,mu_gas,ierr,write_T_files,ISM,T_gas,apr_level,use_apr,Frad)
 
     use parameters
-    use constants, only : mu
+    use constants, only : mu, c_light
     use read_phantom
     use stars, only : E_ISM
-    use radiation_field, only : xN_abs
+    use radiation_field, only : xN_abs, allocate_radiation_pressure, radiation_acceleration, n_Frad_bins
+    use thermal_emission, only : L_packet_th
+    use cylindrical_grid, only : volume
     use thermal_emission, only : select_wl_em, repartition_energie, init_reemission, &
          temp_finale, temp_finale_nlte, repartition_wl_em, set_min_temperature, E_abs_nRE
     use mem, only : alloc_dynamique
@@ -204,6 +206,9 @@ contains
     logical, intent(in), optional :: write_T_files
 
     logical, intent(in) :: compute_Frad ! does mcfost need to compute the radiation pressure
+    ! Radiation pressure acceleration on each dust type [code units: udist / utime^2], (x, y, z),
+    ! needed if compute_Frad; 0 for the particles ignored by mcfost and where no packet went
+    real(dp), dimension(:,:,:), intent(out), optional :: Frad ! 3, ndusttypes, np
     logical, intent(in) :: use_apr
     real(dp), dimension(6), intent(in) :: SPH_limits ! not used yet, llimits_file is set to false
 
@@ -228,7 +233,8 @@ contains
 
     real(kind=dp), dimension(4) :: Stokes
     real(kind=dp) :: nnfot2
-    real(kind=dp) :: x,y,z, u,v,w, mass_per_H
+    real(kind=dp) :: x,y,z, u,v,w, mass_per_H, acc_code
+    real(kind=dp), dimension(:,:), allocatable :: a_cell
     real :: rand, time, cpu_time_begin, cpu_time_end
     integer :: n_SPH, icell, n_photons2, ibar, id, n_photons1_cumul, i_SPH, i, lambda_threshold
     integer :: itime, ieos, alloc_status, n_sinks_max
@@ -238,6 +244,14 @@ contains
     integer, dimension(:), allocatable :: mask ! not allocated as we do not mask particle in live RT hydro
 
     ldust_moments = .false. ! for now
+
+    lradiation_pressure = compute_Frad
+    if (lradiation_pressure) then
+       if (.not.present(Frad)) call error("run_mcfost_phantom: compute_Frad needs the Frad argument")
+       if (ndusttypes < 1) call error("run_mcfost_phantom: compute_Frad needs dust types")
+       if ((size(Frad,1) /= 3) .or. (size(Frad,2) < ndusttypes) .or. (size(Frad,3) < np)) &
+            call error("run_mcfost_phantom: Frad must be (3, ndusttypes, np)")
+    endif
 
     ! We use the phantom_2_mcfost interface with 1 file
     ifiles(:) = 1 ; massoftype2(1,:) = massoftype(:)
@@ -303,6 +317,7 @@ contains
        call error("mcfost2phantom: more sinks than allocated by mcfost", &
             msg2="pass the full xyzmh_ptmass array (maxptmass columns) to run_mcfost_phantom")
     endif
+    if (lradiation_pressure) call allocate_radiation_pressure(n_cells_alloc)
     xN_abs = 0.0 ! number of packets per cell for this call
     call no_dark_zone()
     lapprox_diffusion=.false.
@@ -370,6 +385,21 @@ contains
        endif
     enddo
     call set_ghost_particle_temperature(np, n_SPH, particle_id, is_ghost, Tphantom, n_packets)
+
+    if (lradiation_pressure) then
+       ! SI -> code units: udist [cm], utime [s]
+       acc_code = 1.0_dp / (udist * 1.0e-2_dp / utime**2)
+       allocate(a_cell(3,n_Frad_bins))
+       Frad = 0.0_dp
+       do icell=1, n_cells
+          i_SPH = Voronoi(icell)%original_id
+          if (i_SPH > 0) then
+             call radiation_acceleration(icell, L_packet_th / (volume(icell) * c_light), a_cell)
+             Frad(:,1:ndusttypes,i_SPH) = a_cell(:,1:ndusttypes) * acc_code
+          endif
+       enddo
+       deallocate(a_cell)
+    endif
 
     ! Resetting memory state for next call
     do i=1, nb_proc

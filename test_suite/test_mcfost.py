@@ -5,6 +5,7 @@ import pytest
 import shutil
 import glob
 import os
+import re
 
 from conftest import ON_CI
 
@@ -696,6 +697,9 @@ def test_radiation_pressure():
     #   so |a| = 1/c sum_lambda kappa_pr 4 pi J_lambda Delta_lambda, with kappa_pr = kappa_ext (1 - albedo g)
     #   from the dust properties; the acceleration points away from the star
     # - spherical envelope (tau ~ 18 at 0.1 um): the net radial flux is L / (4 pi r^2) at every radius
+    # - optically thick disc (dust mass 0.1): the estimator of the modified random walks. The walks
+    #   must run, and the flux of the upper layers must agree with a run without MRW (the MRW itself
+    #   changes the radiation field near the inner rim by about 1 %: tolerance 3 %, 5 % deeper)
     if not compute_models:
         pytest.skip("Only run when computing models")
     root_dir = "radiation_pressure"
@@ -755,6 +759,28 @@ def test_radiation_pressure():
     # spherical grid (to be fixed separately)
     mean = ratio[:,1:].mean(axis=0)
     assert np.all(np.abs(mean - 1) < 0.01), f"envelope: net radial flux / (L / 4 pi r^2) in {mean.min():.4f} - {mean.max():.4f}"
+
+    para = root_dir+"/thick.para"
+    make_para("test_data/ref3.0/ref3.0.para", para, dict(common, **{
+        "dust mass": set_first_values("1.e-1 100."),
+        "nbr_photons_eq_th": set_first_value("1.28e5")}))
+    run_mcfost(para, root_dir+"/thick", "-disk_struct", timeout=60)
+    stdout = run_mcfost(para, root_dir+"/thick", "-star_bb -radiation_pressure", timeout=300)
+    walks = re.search(r"MRW: *(\d+) walks", stdout)
+    assert walks is not None and int(walks.group(1)) > 0, "thick disc: no MRW walk"
+    run_mcfost(para, root_dir+"/thick_no_mrw", "-star_bb -radiation_pressure -no_mrw", timeout=300)
+    grid = fits.getdata(root_dir+"/thick/data_disk/grid.fits.gz")[:,0]
+    R, z = grid[0], grid[1] ; dist = np.sqrt(R**2 + z**2)
+    F = {d: fits.open(root_dir+"/"+d+"/data_th/radiation_pressure.fits.gz")[3].data.astype(float)
+         for d in ["thick", "thick_no_mrw"]}
+    F_r = {d: (F[d][0]*R + F[d][2]*z) / dist for d in F}
+    # attenuation of the flux, relative to the unattenuated upper layers
+    att = np.sqrt((F["thick_no_mrw"]**2).sum(axis=0)) * dist**2
+    att /= np.percentile(att, 99.5)
+    for lo, tol in [(0.3, 0.03), (0.03, 0.05)]:
+        sel = (att >= lo) & (att < 10*lo)
+        ratio = F_r["thick"][sel].sum() / F_r["thick_no_mrw"][sel].sum()
+        assert abs(ratio - 1) < tol, f"thick disc, attenuation {lo}-{10*lo}: net radial flux MRW / no MRW = {ratio:.4f}"
 
 
 def test_pressure_broadening():

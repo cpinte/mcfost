@@ -7,12 +7,13 @@ module radiation_field
   use dust_prop, only : kappa_abs_LTE, kappa_factor
   use messages
   use wavelengths
-  use grains, only : C_abs, C_sca, tab_g, M_grain, n_grains_tot
+  use grains, only : C_abs, C_sca, tab_g, M_grain, n_grains_tot, r_grain, dust_pop
 
   implicit none
 
   public :: J0, xJ_abs, xN_abs, xKJ_abs, E0
-  public :: Flambda_acc, save_radiation_pressure_walk, Cpr_Frad, m_Frad, n_Frad_bins, init_radiation_pressure
+  public :: Flambda_acc, save_radiation_pressure_walk, Cpr_Frad, m_Frad, n_Frad_bins, init_radiation_pressure, &
+       a_Frad_bins, allocate_radiation_pressure, radiation_acceleration
   public :: save_radiation_field, allocate_radiation_field_step1, allocate_radiation_field_step2, &
        deallocate_radiation_field, reset_radiation_field
 
@@ -37,6 +38,9 @@ module radiation_field
   real(kind=dp), dimension(:,:,:), allocatable :: Flambda_acc ! 3, n_lambda, n_cells: length x energy x direction
   real(kind=dp), dimension(:,:), allocatable :: Cpr_Frad ! n_Frad_bins, n_lambda [m^2]
   real(kind=dp), dimension(:), allocatable :: m_Frad ! n_Frad_bins, grain mass [kg]
+  ! Sizes of the bins [mum] when they are not the grain sizes: phantom dust types (set by SPH_to_Voronoi,
+  ! sizes after the porosity and fluffyness adjustments); not allocated: one bin per grain size
+  real(kind=dp), dimension(:), allocatable :: a_Frad_bins
 
 contains
 
@@ -239,24 +243,104 @@ end subroutine flux_basis
 !*************************************************************************************
 
 subroutine init_radiation_pressure()
-  ! Radiation pressure cross sections and masses of the bins: one bin per grain size.
+  ! Radiation pressure cross sections C_pr = C_abs + (1-g) C_sca and masses of the bins.
+  ! One bin per grain size, or, for phantom models with dust types, one bin per dust type: C_pr and
+  ! the mass are interpolated in log-log at the size of the dust type, between the grains of the
+  ! first dust population (extrapolated with the last interval outside).
   ! Called at the start of each temperature calculation, once the grain properties are known
 
-  integer :: l, lambda
+  integer :: l, k, k1, k2, lambda, alloc_status
+  real(kind=dp) :: f, log_a
 
   if (.not.lradiation_pressure) return
-  do lambda=1, n_lambda
-     do l=1, n_Frad_bins
-        Cpr_Frad(l,lambda) = (C_abs(l,lambda) + (1.0_dp - tab_g(l,lambda)) * C_sca(l,lambda)) * 1.0e-12_dp ! mum^2 -> m^2
+
+  if (allocated(a_Frad_bins)) then
+     n_Frad_bins = size(a_Frad_bins)
+  else
+     n_Frad_bins = n_grains_tot
+  endif
+  if (allocated(Cpr_Frad)) deallocate(Cpr_Frad, m_Frad)
+  allocate(Cpr_Frad(n_Frad_bins,n_lambda), m_Frad(n_Frad_bins), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error Cpr_Frad')
+
+  if (.not.allocated(a_Frad_bins)) then
+     do lambda=1, n_lambda
+        do l=1, n_Frad_bins
+           Cpr_Frad(l,lambda) = (C_abs(l,lambda) + (1.0_dp - tab_g(l,lambda)) * C_sca(l,lambda)) * 1.0e-12_dp ! mum^2 -> m^2
+        enddo
      enddo
-  enddo
-  do l=1, n_Frad_bins
-     m_Frad(l) = M_grain(l) * 1.0e-3_dp ! g -> kg
+     do l=1, n_Frad_bins
+        m_Frad(l) = M_grain(l) * 1.0e-3_dp ! g -> kg
+     enddo
+  else
+     k1 = dust_pop(1)%ind_debut ; k2 = dust_pop(1)%ind_fin
+     if (k2 <= k1) call error("radiation pressure on dust types: needs at least 2 grain sizes in the first population")
+     do l=1, n_Frad_bins
+        if ((a_Frad_bins(l) < r_grain(k1)) .or. (a_Frad_bins(l) > r_grain(k2))) then
+           write(*,*) "WARNING: radiation pressure: dust type", l, "of size", real(a_Frad_bins(l)), "mum"
+           write(*,*) "is outside the grain sizes of the parameter file: cross sections extrapolated"
+        endif
+        log_a = log(a_Frad_bins(l))
+        k = k1
+        do while ((k < k2-1) .and. (r_grain(k+1) < a_Frad_bins(l)))
+           k = k+1
+        enddo
+        f = (log_a - log(r_grain(k))) / (log(r_grain(k+1)) - log(r_grain(k)))
+        do lambda=1, n_lambda
+           Cpr_Frad(l,lambda) = exp(log(Cpr(k,lambda)) + f * (log(Cpr(k+1,lambda)) - log(Cpr(k,lambda)))) * 1.0e-12_dp
+        enddo
+        m_Frad(l) = exp(log(M_grain(k)) + f * (log(M_grain(k+1)) - log(M_grain(k)))) * 1.0e-3_dp
+     enddo
+  endif
+
+  return
+
+contains
+
+  real(kind=dp) function Cpr(k,lambda)
+    integer, intent(in) :: k, lambda
+    Cpr = max(C_abs(k,lambda) + (1.0_dp - tab_g(k,lambda)) * C_sca(k,lambda), tiny_dp)
+  end function Cpr
+
+end subroutine init_radiation_pressure
+
+!*************************************************************************************
+
+subroutine allocate_radiation_pressure(Nc)
+  ! Flux estimator per wavelength, shared by the threads (3 x n_lambda x Nc)
+
+  integer, intent(in) :: Nc
+  integer :: alloc_status
+
+  if (allocated(Flambda_acc)) return
+  allocate(Flambda_acc(3,n_lambda,Nc), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error Flambda_acc')
+  Flambda_acc = 0.0_dp
+
+  return
+
+end subroutine allocate_radiation_pressure
+
+!*************************************************************************************
+
+subroutine radiation_acceleration(icell, norm, acc)
+  ! Radiation pressure acceleration [m.s-2] on the grains of each bin in cell icell,
+  ! norm = L_packet_th / (volume(icell) x c) [SI, with the units of the estimator]:
+  ! a = sum_lambda C_pr x (length x energy x direction) x norm / m
+
+  integer, intent(in) :: icell
+  real(kind=dp), intent(in) :: norm
+  real(kind=dp), dimension(3,n_Frad_bins), intent(out) :: acc
+
+  integer :: b
+
+  do b=1, n_Frad_bins
+     acc(:,b) = matmul(Flambda_acc(:,:,icell), Cpr_Frad(b,:)) * norm / m_Frad(b)
   enddo
 
   return
 
-end subroutine init_radiation_pressure
+end subroutine radiation_acceleration
 
 !*************************************************************************************
 
@@ -283,12 +367,7 @@ subroutine allocate_radiation_field_step1(Nc)
      call first_touch_dp(J0, size(J0,kind=int64), 0.0_dp)
   endif
 
-  if (lradiation_pressure) then
-     n_Frad_bins = n_grains_tot
-     allocate(Flambda_acc(3,n_lambda,Nc), Cpr_Frad(n_Frad_bins,n_lambda), m_Frad(n_Frad_bins), stat=alloc_status)
-     if (alloc_status > 0) call error('Allocation error Flambda_acc')
-     Flambda_acc = 0.0_dp ; Cpr_Frad = 0.0_dp ; m_Frad = 0.0_dp
-  endif
+  if (lradiation_pressure) call allocate_radiation_pressure(Nc)
 
   ! In library mode, xN_abs is allocated (and sized) by mcfost2phantom itself, on the
   ! SPH particle count rather than Nc, so it must not be re-allocated here.
@@ -326,7 +405,8 @@ subroutine deallocate_radiation_field()
 
   if (allocated(xKJ_abs)) deallocate(xKJ_abs,E0)
   if (allocated(xJ_abs)) deallocate(xJ_abs,J0)
-  if (allocated(Flambda_acc)) deallocate(Flambda_acc,Cpr_Frad,m_Frad)
+  if (allocated(Flambda_acc)) deallocate(Flambda_acc)
+  if (allocated(Cpr_Frad)) deallocate(Cpr_Frad,m_Frad)
   ! xN_abs is left alone in library mode: it is owned by mcfost2phantom and must
   ! survive across the repeated run_mcfost_phantom calls made from Phantom.
   ! In ProDiMo mode it is owned by setup_ProDiMo and used in step 2 : only clear

@@ -1050,7 +1050,8 @@ subroutine run_thermal_mc(lwrite_output)
      write (*,'(" Temperature calculation complete in ", F5.2, "s")')  time
   endif
   if (loutput_J_step1) call ecriture_J(1)
-  if (lradiation_pressure) call write_radiation_pressure() ! last iteration with hydrostatic or sublimation
+  ! written on the last iteration with hydrostatic or sublimation; returned to phantom in library mode
+  if (lradiation_pressure .and. .not.lmcfost_lib) call write_radiation_pressure()
 
   return
 

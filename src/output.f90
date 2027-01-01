@@ -2408,16 +2408,18 @@ end subroutine ecriture_J
 !********************************************************************
 
 subroutine write_radiation_pressure()
-  ! Radiation pressure on the grains of each bin (grain size), from the radiation flux vector
+  ! Radiation pressure on the grains of each bin (grain size, or phantom dust type), from the radiation flux vector
   ! estimated in the temperature step: F = 1/c sum_lambda C_pr(lambda) F_lambda Delta_lambda
   ! HDU 1: acceleration [m.s-2], components (R, phi, z) on the cylindrical and spherical grids,
   !        (x, y, z) on Voronoi meshes; dimensions: cells (grid shape), bins, 3
   ! HDU 2: beta = outward component of the radiation acceleration / stellar gravity (all stars)
   ! HDU 3: 1 where the estimator has no packets: cells in the diffusion approximation
   ! HDU 4: bolometric radiation flux vector [W.m-2], same components
+  ! HDU 5: size of the grains of each bin [mum]
   ! The (R, phi, z) basis is the local one at the cell centre, phi counted from x towards y
 
-  use radiation_field, only : Flambda_acc, Cpr_Frad, m_Frad, n_Frad_bins
+  use radiation_field, only : Flambda_acc, n_Frad_bins, a_Frad_bins, radiation_acceleration
+  use grains, only : r_grain
 
   integer :: status, unit, blocksize, bitpix, naxis, group, fpixel, nelements, icell, b, istar, n_grid
   integer, dimension(5) :: naxes
@@ -2428,9 +2430,12 @@ subroutine write_radiation_pressure()
   real, dimension(:,:), allocatable :: Fbol
   real, dimension(:,:), allocatable :: beta
   integer, dimension(:), allocatable :: mask
-  real(kind=dp) :: F(3), g(3), gc(3), p(3), d(3), dist, cos_phi, sin_phi, g2
+  real(kind=dp) :: g(3), gc(3), p(3), d(3), dist, cos_phi, sin_phi, g2
+  real(kind=dp), dimension(:,:), allocatable :: a_cell
+  real, dimension(:), allocatable :: a_bins
 
-  allocate(acc(n_cells,n_Frad_bins,3), beta(n_cells,n_Frad_bins), mask(n_cells), Fbol(n_cells,3), stat=status)
+  allocate(acc(n_cells,n_Frad_bins,3), beta(n_cells,n_Frad_bins), mask(n_cells), Fbol(n_cells,3), &
+       a_cell(3,n_Frad_bins), a_bins(n_Frad_bins), stat=status)
   if (status > 0) call error("Allocation error in write_radiation_pressure")
   acc = 0.0 ; beta = 0.0 ; mask = 0 ; Fbol = 0.0
 
@@ -2465,11 +2470,10 @@ subroutine write_radiation_pressure()
      endif
 
      Fbol(icell,:) = real(sum(Flambda_acc(:,:,icell), dim=2) * L_packet_th / volume(icell))
+     call radiation_acceleration(icell, L_packet_th / (volume(icell) * c_light), a_cell)
      do b=1, n_Frad_bins
-        ! sum_lambda C_pr x (length x energy x direction) x L_packet_th / V = force [N]
-        F(:) = matmul(Flambda_acc(:,:,icell), Cpr_Frad(b,:)) * L_packet_th / (volume(icell) * c_light)
-        acc(icell,b,:) = real(F(:) / m_Frad(b))
-        if (g2 > tiny_dp) beta(icell,b) = real(-sum(F(:) / m_Frad(b) * g(:)) / g2)
+        acc(icell,b,:) = real(a_cell(:,b))
+        if (g2 > tiny_dp) beta(icell,b) = real(-sum(a_cell(:,b) * g(:)) / g2)
      enddo
   enddo
 
@@ -2496,9 +2500,9 @@ subroutine write_radiation_pressure()
   call ftphpr(unit,simple,bitpix,naxis,naxes,0,1,extend,status)
   call ftpkys(unit,'UNIT',"m.s^-2",' ',status)
   if (lVoronoi) then
-     call ftpkys(unit,'AXES',"cells, grain sizes, (x, y, z)",' ',status)
+     call ftpkys(unit,'AXES',"cells, bins (HDU 5), (x, y, z)",' ',status)
   else
-     call ftpkys(unit,'AXES',"grid, grain sizes, (R, phi, z)",' ',status)
+     call ftpkys(unit,'AXES',"grid, bins (HDU 5), (R, phi, z)",' ',status)
   endif
   nelements = n_cells * n_Frad_bins * 3
   call ftppre(unit,group,fpixel,nelements,acc,status)
@@ -2528,11 +2532,23 @@ subroutine write_radiation_pressure()
   nelements = n_cells * 3
   call ftppre(unit,group,fpixel,nelements,Fbol,status)
 
+  ! HDU 5: sizes of the bins
+  if (allocated(a_Frad_bins)) then
+     a_bins(:) = real(a_Frad_bins(:))
+  else
+     a_bins(:) = real(r_grain(1:n_Frad_bins))
+  endif
+  call ftcrhd(unit,status)
+  naxis = 1 ; naxes(1) = n_Frad_bins
+  call ftphpr(unit,simple,bitpix,naxis,naxes,0,1,extend,status)
+  call ftpkys(unit,'UNIT',"mum (grain size of each bin)",' ',status)
+  call ftppre(unit,group,fpixel,n_Frad_bins,a_bins,status)
+
   call ftclos(unit, status)
   call ftfiou(unit, status)
   if (status > 0) call print_error(status)
 
-  deallocate(acc, beta, mask, Fbol)
+  deallocate(acc, beta, mask, Fbol, a_cell, a_bins)
 
   return
 
