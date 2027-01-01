@@ -69,7 +69,7 @@ subroutine save_radiation_field(id,lambda,p_lambda,icell, Stokes, l,  x0,y0,z0, 
      if (lRE_LTE) xKJ_abs(icell,id) = xKJ_abs(icell,id) + kappa_abs_LTE(p_icell,lambda) * l * Stokes(1) ! kappa_factor(icell) is not included here
      if (lxJ_abs_step1) xJ_abs(icell,lambda,id) = xJ_abs(icell,lambda,id) + l * Stokes(1)
      if (lsave_n_packet_per_cell) xN_abs(icell,1,id) = xN_abs(icell,1,id) + 1.0 ! We do not store the wl dependence
-     if (lradiation_pressure) call save_radiation_pressure(id,lambda,icell, l*Stokes(1), x0,y0,z0, x1,y1,z1, u,v,w)
+     if (lradiation_pressure) call save_radiation_pressure(lambda,icell, l, Stokes(1), x0,y0,z0, u,v,w)
   else
      if (lxJ_abs) then ! loutput_UV_field .or. loutput_J .or. lprodimo
         xJ_abs(icell,lambda,id) = xJ_abs(icell,lambda,id) + l * Stokes(1)
@@ -153,17 +153,23 @@ end subroutine save_radiation_field
 
 !*************************************************************************************
 
-subroutine save_radiation_pressure(id,lambda,icell, lE, x0,y0,z0, x1,y1,z1, u,v,w)
-  ! Flux vector of the path segment (length x energy x direction), per wavelength
+subroutine save_radiation_pressure(lambda,icell, l, E, x0,y0,z0, u,v,w)
+  ! Flux vector of the path segment (length x energy x direction), per wavelength.
+  ! l: path in the cell with dust, from (x0,y0,z0) (no empty part before it on the cylindrical and
+  ! spherical grids), up to the interaction point or the cell exit
 
-  integer, intent(in) :: id, lambda, icell
-  real(kind=dp), intent(in) :: lE, x0,y0,z0, x1,y1,z1, u,v,w
+  integer, intent(in) :: lambda, icell
+  real(kind=dp), intent(in) :: l, E, x0,y0,z0, u,v,w
 
   real(kind=dp) :: dir(3)
   integer :: k
 
-  call flux_basis(x0,y0,z0, x1,y1,z1, u,v,w, dir)
-  dir(:) = lE * dir(:)
+  if (lVoronoi) then
+     dir(1) = l*u ; dir(2) = l*v ; dir(3) = l*w
+  else
+     call path_integral_basis(x0,y0,z0, x0+l*u,y0+l*v,z0+l*w, dir)
+  endif
+  dir(:) = E * dir(:)
 
   do k=1, 3
      !$omp atomic
@@ -180,6 +186,8 @@ subroutine save_radiation_pressure_walk(icell, E, x0,y0,z0, x1,y1,z1, w_lambda)
   ! Modified random walk: the sum of (length x direction) over the paths of the walk is the
   ! displacement (x1 - x0), exactly. Over a visit of the cell, walks and explicit segments add up
   ! to (exit point - entry point), as for the explicit paths: the bolometric flux is unbiased.
+  ! The R and z components (integrals of grad R and grad |z|) are exact for any path, the phi
+  ! component is the one of the straight segment.
   ! The displacement is shared between the wavelengths with the weights of the diffusion flux,
   ! w_lambda (dB/dT / chi_tr, normalised, see MRW_flux_weights)
 
@@ -187,11 +195,14 @@ subroutine save_radiation_pressure_walk(icell, E, x0,y0,z0, x1,y1,z1, w_lambda)
   real(kind=dp), intent(in) :: E, x0,y0,z0, x1,y1,z1
   real(kind=dp), dimension(n_lambda), intent(in) :: w_lambda
 
-  real(kind=dp) :: dir(3), dx, dy, dz
+  real(kind=dp) :: dir(3)
   integer :: k, lambda
 
-  dx = x1 - x0 ; dy = y1 - y0 ; dz = z1 - z0
-  call flux_basis(x0,y0,z0, x1,y1,z1, dx,dy,dz, dir)
+  if (lVoronoi) then
+     dir(1) = x1 - x0 ; dir(2) = y1 - y0 ; dir(3) = z1 - z0
+  else
+     call path_integral_basis(x0,y0,z0, x1,y1,z1, dir)
+  endif
   dir(:) = E * dir(:)
 
   do lambda=1, n_lambda
@@ -208,37 +219,44 @@ end subroutine save_radiation_pressure_walk
 
 !*************************************************************************************
 
-subroutine flux_basis(x0,y0,z0, x1,y1,z1, u,v,w, dir)
-  ! Vector (u,v,w) in the basis of the flux estimator: (x, y, z) on Voronoi meshes, local
-  ! (R, phi, z) at the middle of the segment on the cylindrical and spherical grids; in 2D, the cell
-  ! is mirrored in the midplane: z component counted away from the midplane (sign of z)
+subroutine path_integral_basis(x0,y0,z0, x1,y1,z1, dir)
+  ! Integrals of the local (R, phi, z) unit vectors along the straight segment from (x0,y0,z0) to
+  ! (x1,y1,z1) [same unit as the positions], for the cylindrical and spherical grids. Summed over the
+  ! paths in a cell, they give the volume integral of the flux components on the local basis:
+  !   R   : int e_R . dr = R1 - R0 (e_R = grad R): exact, no curvature bias, odd under reversal
+  !   phi : int e_phi . dr = int (x dy - y dx) / R = L [asinh(t/b)]_t0^t1 along the line,
+  !         L = x e_y - y e_x (constant), b = |L|, t = x e_x + y e_y, e: horizontal direction
+  !   z   : z1 - z0 in 3D; in 2D, the cell is mirrored in the midplane: int sign(z) dz = |z1| - |z0|
+  !         (exact when the segment crosses the midplane)
 
-  real(kind=dp), intent(in) :: x0,y0,z0, x1,y1,z1, u,v,w
+  real(kind=dp), intent(in) :: x0,y0,z0, x1,y1,z1
   real(kind=dp), intent(out) :: dir(3)
 
-  real(kind=dp) :: xm, ym, zm, rm, cos_phi, sin_phi
+  real(kind=dp) :: dx, dy, q, ex, ey, L, b, t0
 
-  if (lVoronoi) then
-     dir(1) = u ; dir(2) = v ; dir(3) = w
+  dir(1) = sqrt(x1*x1 + y1*y1) - sqrt(x0*x0 + y0*y0)
+
+  dx = x1 - x0 ; dy = y1 - y0
+  q = sqrt(dx*dx + dy*dy)
+  dir(2) = 0.0_dp
+  if (q > tiny_dp) then
+     ex = dx / q ; ey = dy / q
+     L = x0 * ey - y0 * ex
+     b = abs(L)
+     t0 = x0 * ex + y0 * ey
+     ! b -> 0 (line through the axis): the integral tends to 0; guard against (t0 + q) / b overflowing
+     if (b > 1.0e-100_dp * max(abs(t0) + q, 1.0_dp)) dir(2) = L * (asinh((t0 + q) / b) - asinh(t0 / b))
+  endif
+
+  if (l3D) then
+     dir(3) = z1 - z0
   else
-     xm = 0.5_dp * (x0 + x1)
-     ym = 0.5_dp * (y0 + y1)
-     zm = 0.5_dp * (z0 + z1)
-     rm = sqrt(xm*xm + ym*ym)
-     if (rm > tiny_dp) then
-        cos_phi = xm / rm ; sin_phi = ym / rm
-     else
-        cos_phi = 1.0_dp ; sin_phi = 0.0_dp
-     endif
-     dir(1) = u * cos_phi + v * sin_phi
-     dir(2) = -u * sin_phi + v * cos_phi
-     dir(3) = w
-     if ((.not.l3D) .and. (zm < 0.0_dp)) dir(3) = -w
+     dir(3) = abs(z1) - abs(z0)
   endif
 
   return
 
-end subroutine flux_basis
+end subroutine path_integral_basis
 
 !*************************************************************************************
 
@@ -266,7 +284,7 @@ subroutine init_radiation_pressure()
   if (.not.allocated(a_Frad_bins)) then
      do lambda=1, n_lambda
         do l=1, n_Frad_bins
-           Cpr_Frad(l,lambda) = (C_abs(l,lambda) + (1.0_dp - tab_g(l,lambda)) * C_sca(l,lambda)) * 1.0e-12_dp ! mum^2 -> m^2
+           Cpr_Frad(l,lambda) = Cpr(l,lambda) * 1.0e-12_dp ! mum^2 -> m^2
         enddo
      enddo
      do l=1, n_Frad_bins
@@ -274,8 +292,17 @@ subroutine init_radiation_pressure()
      enddo
   else
      k1 = dust_pop(1)%ind_debut ; k2 = dust_pop(1)%ind_fin
-     if (k2 <= k1) call error("radiation pressure on dust types: needs at least 2 grain sizes in the first population")
      do l=1, n_Frad_bins
+        if ((k2 == k1) .or. (r_grain(k2) <= r_grain(k1) * (1.0_dp + 1.0e-6_dp))) then
+           ! a single grain size: its cross sections and mass are used for every dust type
+           if (abs(a_Frad_bins(l) / r_grain(k1) - 1.0_dp) > 1.0e-3_dp) &
+                call warning("radiation pressure: single grain size in the parameter file, used for every dust type")
+           do lambda=1, n_lambda
+              Cpr_Frad(l,lambda) = Cpr(k1,lambda) * 1.0e-12_dp
+           enddo
+           m_Frad(l) = M_grain(k1) * 1.0e-3_dp
+           cycle
+        endif
         if ((a_Frad_bins(l) < r_grain(k1)) .or. (a_Frad_bins(l) > r_grain(k2))) then
            write(*,*) "WARNING: radiation pressure: dust type", l, "of size", real(a_Frad_bins(l)), "mum"
            write(*,*) "is outside the grain sizes of the parameter file: cross sections extrapolated"
@@ -298,8 +325,11 @@ subroutine init_radiation_pressure()
 contains
 
   real(kind=dp) function Cpr(k,lambda)
+    ! g = 0 with -isotropic, as in the transport (tab_g is not reset for all grain types)
     integer, intent(in) :: k, lambda
-    Cpr = max(C_abs(k,lambda) + (1.0_dp - tab_g(k,lambda)) * C_sca(k,lambda), tiny_dp)
+    real(kind=dp) :: g
+    g = merge(0.0_dp, real(tab_g(k,lambda),kind=dp), lisotropic)
+    Cpr = max(C_abs(k,lambda) + (1.0_dp - g) * C_sca(k,lambda), tiny_dp)
   end function Cpr
 
 end subroutine init_radiation_pressure
@@ -367,7 +397,7 @@ subroutine allocate_radiation_field_step1(Nc)
      call first_touch_dp(J0, size(J0,kind=int64), 0.0_dp)
   endif
 
-  if (lradiation_pressure) call allocate_radiation_pressure(Nc)
+  if (lradiation_pressure .and. ltemp) call allocate_radiation_pressure(Nc)
 
   ! In library mode, xN_abs is allocated (and sized) by mcfost2phantom itself, on the
   ! SPH particle count rather than Nc, so it must not be re-allocated here.

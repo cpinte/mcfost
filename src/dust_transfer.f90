@@ -775,6 +775,7 @@ subroutine dust_transfer_sub()
            call timer_start(t_output)
            call ecriture_sed(1)
            call timer_stop(t_output)
+           if (lradiation_pressure) call write_radiation_pressure()
         endif
         call reset_sed() ! for the next step
      endif
@@ -1050,8 +1051,9 @@ subroutine run_thermal_mc(lwrite_output)
      write (*,'(" Temperature calculation complete in ", F5.2, "s")')  time
   endif
   if (loutput_J_step1) call ecriture_J(1)
-  ! written on the last iteration with hydrostatic or sublimation; returned to phantom in library mode
-  if (lradiation_pressure .and. .not.lmcfost_lib) call write_radiation_pressure()
+  ! returned to phantom in library mode; with hydrostatic or sublimation iterations, written once
+  ! after the loop (lwrite_output=.false. during the iterations)
+  if (lradiation_pressure .and. lwrite .and. (.not.lmcfost_lib)) call write_radiation_pressure()
 
   return
 

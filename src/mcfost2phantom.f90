@@ -399,6 +399,10 @@ contains
           endif
        enddo
        deallocate(a_cell)
+       ! ghosts (particles on top of another one): acceleration of the main particle
+       do i=1, n_SPH
+          if (is_ghost(i) > 0) Frad(:,1:ndusttypes,particle_id(i)) = Frad(:,1:ndusttypes,is_ghost(i))
+       enddo
     endif
 
     ! Resetting memory state for next call

@@ -14,7 +14,8 @@ program test_mcfost2phantom
   ! With the argument "dust", one dust species (dustfrac 0.01): the dust mass of the
   ! model must follow the gas mass of the particles (test_unit.py reads it).
   ! With the argument "frad", two dust species (1 and 100 micron) and the radiation pressure
-  ! (compute_Frad): accelerations finite, 0 for the particles ignored by mcfost, beta of the
+  ! (compute_Frad): accelerations finite, 0 for the particles ignored by mcfost, ghosts with the
+  ! acceleration of their main particle, beta of the
   ! 1 micron grains of order 0.1 where the disc is illuminated, pointing away from the star,
   ! and at least 10 times smaller for the 100 micron grains in 90 % of the illuminated particles.
   ! Built by "make unit_tests" in src/ and run by test_suite/test_unit.py, from
@@ -201,6 +202,11 @@ contains
        call check(all(abs(Frad) < huge(1.0_dp)) .and. all(Frad == Frad), label//": finite accelerations")
        call check(all(pack(sum(sum(abs(Frad), dim=1), dim=1), Tphantom == -1.) == 0.0_dp), &
             label//": no acceleration for the particles ignored by mcfost")
+       if (present(ghosts)) then
+          if (ghosts) call check(all(Frad(:,:,12) == Frad(:,:,11)) .and. all(Frad(:,:,14) == Frad(:,:,13)) .and. &
+               all(Frad(:,:,15) == Frad(:,:,13)) .and. any(Frad(:,:,11) /= 0.0_dp), &
+               label//": ghosts get the acceleration of their main particle")
+       endif
        do i=1, np
           r = sqrt(sum(xyzh(1:3,i)**2))
           beta1(i) = sqrt(sum(Frad(:,1,i)**2)) * r**2
