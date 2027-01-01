@@ -41,7 +41,7 @@ module dust_transfer
 
   ! Adaptive sub-pixel sampling of the ray-traced images (intensite_pixel_dust, refine_subpixel)
   real(kind=dp), parameter, private :: subpixel_precision = 1.e-2_dp ! relative to the pixel intensity
-  real(kind=dp), parameter, private :: f_geo = 0.05_dp ! maximum sub-pixel size / distance to the star
+  real(kind=dp), parameter, private :: f_geo = 0.05_dp ! maximum sub-pixel size / projected distance to the grid centre
   real(kind=dp), parameter, private :: c_rim = 3.0_dp  ! geometric criterion for d_proj < c_rim * inner radius
   integer, parameter, private :: levels_geo_max = 12   ! sub-pixels down to pixel / 4096
   integer, parameter, private :: levels_split = 3      ! heavy pixels split into 4**3 parallel work items
@@ -2428,10 +2428,10 @@ subroutine intensite_pixel_dust(id,ibin,iaz,n_iter_min,n_iter_max,lambda,ipix,jp
   !
   ! Adaptive quadtree sampling: each sub-pixel is split into 4 independently
   !  - when it is larger than f_geo * max(d_proj, Rmin), d_proj being the distance of the sub-pixel to
-  !    the projected position of the nearest star: a ray passing at d_proj from a star meets no dust
+  !    the grid centre projected on the sky: a ray passing at d_proj from the centre meets no dust
   !    closer to it than d_proj, and the structures of the disc (scale height, inner rim) scale with
-  !    the distance to the star. This resolves small inner rims in large pixels, which a flux
-  !    criterion alone can miss entirely (up to levels_geo_max)
+  !    the distance to the centre. This resolves small inner rims in large pixels, which a flux
+  !    criterion alone can miss entirely (up to levels_geo_max). Cylindrical and spherical grids only
   !  - or when the mean of its 4 children differs from its central ray by more than precision
   !    (relative), from level n_iter_min-1 to n_iter_max-1 (as the previous uniform 2^k x 2^k
   !    refinement, but only in the sub-pixels that are not converged)
@@ -2476,8 +2476,9 @@ end subroutine intensite_pixel_dust
 !***********************************************************
 
 subroutine heavy_pixels_dust(ibin,iaz,lambda,n_iter_min,n_iter_max,npix_x_max,Icorner,dx,dy,pixelsize,u,v,w,lheavy)
-  ! Pixels of the image (method 2) refined geometrically from the pixel level (pixels around the
-  ! stars, see geometric_refinement): a few pixels with up to ~1e4 rays each, which would
+  ! Pixels of the image (method 2) refined geometrically down to at least levels_split (pixels
+  ! around an inner rim much smaller than a pixel, see geometric_refinement): a few pixels with
+  ! up to ~1e4 rays each, which would
   ! leave the other threads idle in the pixel loop. Each is split into 4**levels_split sub-pixels,
   ! refined independently (refine_subpixel) in a parallel loop. lheavy flags these pixels for the
   ! pixel loop, which skips them.
@@ -2495,22 +2496,27 @@ subroutine heavy_pixels_dust(ibin,iaz,lambda,n_iter_min,n_iter_max,npix_x_max,Ic
   real(kind=dp), dimension(N_type_flux) :: Stokes_c, Stokes_mean
   real(kind=dp), dimension(3) :: center, sdx, sdy, pos
   real(kind=dp) :: u0, v0, w0, side
-  integer :: i, j, n_heavy, n_sub, n_side, ih_item, it, a, b, k, id
+  integer :: i, j, n_heavy, n_sub, n_side, ih_item, it, a, b, k, id, alloc_status
 
   u0 = -u ; v0 = -v ; w0 = -w
   side = sqrt(sum(dx(:)**2))
 
+  ! Heavy pixels: geometric refinement needed at least down to levels_split, i.e. for sub-pixels of
+  ! level levels_split-1 at the nearest point of the pixel to the centre. Pixels needing fewer
+  ! levels (e.g. around a cavity resolved by a few pixels) stay in the pixel loop
   lheavy(:,:) = .false.
+  if (lVoronoi) return
   do i = 1, npix_x_max
      do j = 1, npix_y
         center(:) = Icorner(:) + (i-0.5_dp) * dx(:) + (j-0.5_dp) * dy(:)
-        lheavy(i,j) = geometric_refinement(center,side,u0,v0,w0,0)
+        lheavy(i,j) = geometric_criterion(projected_distance(center,side,u0,v0,w0), side / 2**(levels_split-1))
      enddo
   enddo
   n_heavy = count(lheavy)
   if (n_heavy == 0) return
 
-  allocate(ih(n_heavy), jh(n_heavy), tol_pix(n_heavy))
+  allocate(ih(n_heavy), jh(n_heavy), tol_pix(n_heavy), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error heavy_pixels_dust')
   k = 0
   do i = 1, npix_x_max
      do j = 1, npix_y
@@ -2523,7 +2529,8 @@ subroutine heavy_pixels_dust(ibin,iaz,lambda,n_iter_min,n_iter_max,npix_x_max,Ic
   n_side = 2**levels_split
   n_sub = n_side**2
   sdx(:) = dx(:) / n_side ; sdy(:) = dy(:) / n_side
-  allocate(Stokes_item(N_type_flux, n_heavy*n_sub))
+  allocate(Stokes_item(N_type_flux, n_heavy*n_sub), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error heavy_pixels_dust')
 
   !$omp parallel default(none) &
   !$omp shared(n_heavy,n_sub,n_side,ih,jh,tol_pix,Stokes_item,Icorner,dx,dy,sdx,sdy,side,u0,v0,w0) &
@@ -2659,44 +2666,64 @@ end subroutine refine_subpixel
 
 logical function geometric_refinement(center,side,u0,v0,w0,level)
   ! Geometric refinement criterion of a sub-pixel (centre center, edge length side, ray
-  ! direction (u0,v0,w0)): true if it is larger than f_geo * max(d_proj, R_in) while d_proj < c_rim * R_in
-  ! for the inner radius R_in of a region, d_proj being the distance of the sub-pixel to the nearest
-  ! star projected on the sky. A ray passing at d_proj from a star meets no dust closer to it than
-  ! d_proj: near an inner rim or a cavity wall, the pixel can contain a structure much smaller than
-  ! itself that the flux criterion alone can miss. Elsewhere the flux criterion applies
+  ! direction (u0,v0,w0)) at depth level of the quadtree, see geometric_criterion.
+  ! Cylindrical and spherical grids only: the inner radii of the regions are not defined for a
+  ! Voronoi mesh (cells uniform, flux criterion only)
 
   real(kind=dp), dimension(3), intent(in) :: center
   real(kind=dp), intent(in) :: side, u0,v0,w0
   integer, intent(in) :: level
 
-  real(kind=dp), dimension(3) :: d
-  real(kind=dp) :: d_proj, d_proj_min
-  integer :: i_star, i_region
-
   geometric_refinement = .false.
-  if (level >= levels_geo_max) return
+  if (lVoronoi .or. (level >= levels_geo_max)) return
+  geometric_refinement = geometric_criterion(projected_distance(center,side,u0,v0,w0), side)
 
-  d_proj_min = huge(1.0_dp)
-  do i_star = 1, n_stars
-     d(1) = star(i_star)%x - center(1)
-     d(2) = star(i_star)%y - center(2)
-     d(3) = star(i_star)%z - center(3)
-     d_proj = sqrt(max(sum(d**2) - (d(1)*u0 + d(2)*v0 + d(3)*w0)**2, 0.0_dp))
-     d_proj_min = min(d_proj_min, d_proj)
-  enddo
-  if (n_stars < 1) d_proj_min = sqrt(max(sum(center**2) - (center(1)*u0 + center(2)*v0 + center(3)*w0)**2, 0.0_dp))
-  d_proj_min = max(d_proj_min - side * sqrt(0.5_dp), 0.0_dp) ! nearest point of the sub-pixel
+end function geometric_refinement
 
+!***********************************************************
+
+real(kind=dp) function projected_distance(center,side,u0,v0,w0)
+  ! Distance to the grid centre, projected on the sky, of the nearest point of the sub-pixel of
+  ! centre center and edge length side, for rays along (u0,v0,w0). The component along the ray is
+  ! subtracted before squaring: center is at ~10 Rmax from the origin, much larger than the
+  ! inner radii
+
+  real(kind=dp), dimension(3), intent(in) :: center
+  real(kind=dp), intent(in) :: side, u0,v0,w0
+
+  real(kind=dp) :: l
+
+  l = center(1)*u0 + center(2)*v0 + center(3)*w0
+  projected_distance = sqrt((center(1)-l*u0)**2 + (center(2)-l*v0)**2 + (center(3)-l*w0)**2)
+  projected_distance = max(projected_distance - side * sqrt(0.5_dp), 0.0_dp)
+
+end function projected_distance
+
+!***********************************************************
+
+logical function geometric_criterion(d_proj, side)
+  ! True if a sub-pixel of edge length side, at projected distance d_proj from the grid centre,
+  ! is larger than f_geo * max(d_proj, R_in) while d_proj < c_rim * R_in for the inner radius
+  ! R_in of a region. A ray passing at d_proj from the centre meets no dust closer to it than
+  ! d_proj: near an inner rim or a cavity wall, the pixel can contain a structure much smaller
+  ! than itself that the flux criterion alone can miss. Elsewhere the flux criterion applies.
+  ! The regions are centred on the grid centre, whatever the positions of the stars
+
+  real(kind=dp), intent(in) :: d_proj, side
+
+  integer :: i_region
+
+  geometric_criterion = .false.
   do i_region = 1, n_regions
-     if (d_proj_min < c_rim * regions(i_region)%Rmin) then
-        if (side > f_geo * max(d_proj_min, regions(i_region)%Rmin)) then
-           geometric_refinement = .true.
+     if (d_proj < c_rim * regions(i_region)%Rmin) then
+        if (side > f_geo * max(d_proj, regions(i_region)%Rmin)) then
+           geometric_criterion = .true.
            return
         endif
      endif
   enddo
 
-end function geometric_refinement
+end function geometric_criterion
 
 !***********************************************************
 
