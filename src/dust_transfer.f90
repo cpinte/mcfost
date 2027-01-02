@@ -40,7 +40,10 @@ module dust_transfer
   implicit none
 
   ! Adaptive sub-pixel sampling of the ray-traced images (intensite_pixel_dust, refine_subpixel)
-  real(kind=dp), parameter, private :: subpixel_precision = 1.e-2_dp ! relative to the pixel intensity
+  real(kind=dp), parameter :: subpixel_precision = 1.e-2_dp ! relative to the pixel intensity (images and line maps)
+  ! Tolerance of the intensities that are not tested: finite, since it is doubled at each level
+  ! (huge() would overflow, undefined with -ffinite-math-only, trapped with -fpe0)
+  real(kind=dp), parameter, private :: tol_ignore = 1.e200_dp
   real(kind=dp), parameter, private :: f_geo = 0.05_dp ! maximum sub-pixel size / projected distance to the grid centre
   real(kind=dp), parameter, private :: c_rim = 3.0_dp  ! geometric criterion for d_proj < c_rim * inner radius
   integer, parameter, private :: levels_geo_max = 12   ! sub-pixels down to pixel / 4096
@@ -2524,7 +2527,7 @@ subroutine tolerance_dust(lambda,Stokes_mean,tol)
   real(kind=dp), dimension(:), intent(in) :: Stokes_mean
   real(kind=dp), dimension(:), intent(out) :: tol
 
-  tol(:) = huge(1.0_dp)
+  tol(:) = tol_ignore
   tol(1) = subpixel_precision * abs(Stokes_mean(1))
 
 end subroutine tolerance_dust
@@ -2716,7 +2719,7 @@ subroutine heavy_pixels(ray,tolerance,ictx,n,level_min,level_max,npix_x_max,Icor
         call tolerance(ictx,I_mean,tol_pix(:,ih_item))
         tol_pix(:,ih_item) = tol_pix(:,ih_item) * 2**levels_split
      else
-        tol_pix(:,ih_item) = huge(1.0_dp)
+        tol_pix(:,ih_item) = tol_ignore
      endif
   enddo
   !$omp end do

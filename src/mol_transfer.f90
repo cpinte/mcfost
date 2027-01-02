@@ -19,7 +19,7 @@ module mol_transfer
   use dust_ray_tracing, only: init_directions_ray_tracing, alloc_scattering_ray_tracing, dealloc_scattering_ray_tracing, &
        init_dust_source_fct1, init_dust_source_fct2, RT2d_to_RT1d, n_eps, eps_slot, lmol_scatt_active, i_mol_scatt, &
        xI_scatt, I_spec, I_spec_star, J_th, n_phot_envoyes, ibin_mol_scatt, iaz_mol_scatt
-  use dust_transfer, only : compute_stars_map, mc_photon_loop, quadtree_pixel, heavy_pixels
+  use dust_transfer, only : compute_stars_map, mc_photon_loop, quadtree_pixel, heavy_pixels, subpixel_precision
   use thermal_emission, only : repartition_energie, allocate_thermal_energy, define_proba_weight_emission, &
        frac_E_stars, frac_E_disk, E_totale, prob_E_cell
   use temperature, only : E_disk, tab_Temp, init_tab_Temp
@@ -628,9 +628,6 @@ subroutine emission_line_map(imol,ibin,iaz)
   x0 = u * l  ;  y0 = v * l  ;  z0 = w * l
   center(1) = x0 ; center(2) = y0 ; center(3) = z0
 
-  ! Bottom-left corner of the image
-  Icorner(:) = center(:) - 0.5 * map_size * (x_plan_image + y_plan_image)
-
   l_sym_ima_mol = mol(imol)%l_sym_ima
 
   if (RT_line_method == 1) then ! method 1: log sampling
@@ -706,6 +703,9 @@ subroutine emission_line_map(imol,ibin,iaz)
      taille_pix = (map_size/zoom) / real(max(npix_x,npix_y),kind=dp) ! en au
      dx(:) = x_plan_image * taille_pix
      dy(:) = y_plan_image * taille_pix
+
+     ! Bottom-left corner of the image (as for the continuum images and the tau = 1 maps)
+     Icorner(:) = center(:) - ( 0.5 * npix_x * dx(:) +  0.5 * npix_y * dy(:))
 
      if (l_sym_ima_mol) then
         npix_x_max = npix_x/2 + modulo(npix_x,2)
@@ -883,16 +883,15 @@ subroutine tolerance_mol(imol,I_mean,tol)
   real(kind=dp), dimension(:), intent(in) :: I_mean
   real(kind=dp), dimension(:), intent(out) :: tol
 
-  real(kind=dp), parameter :: precision = 1.0e-2_dp
   integer :: i, n_speed_rt, n_line
 
   n_speed_rt = mol(imol)%n_speed_rt
   n_line = n_speed_rt * mol(imol)%nTrans_raytracing
 
   do i = 1, mol(imol)%nTrans_raytracing
-     tol((i-1)*n_speed_rt+1:i*n_speed_rt) = precision * maxval(abs(I_mean((i-1)*n_speed_rt+1:i*n_speed_rt)))
+     tol((i-1)*n_speed_rt+1:i*n_speed_rt) = subpixel_precision * maxval(abs(I_mean((i-1)*n_speed_rt+1:i*n_speed_rt)))
   enddo
-  tol(n_line+1:) = precision * abs(I_mean(n_line+1:))
+  tol(n_line+1:) = subpixel_precision * abs(I_mean(n_line+1:))
 
 end subroutine tolerance_mol
 
