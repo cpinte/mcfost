@@ -380,6 +380,8 @@ def test_mol_spectrum_circular_pixels():
     # symmetric image: same spectrum with 1 thread and with all threads (F5), and
     # symmetric in velocity. The symmetrisation used to write outside the spectrum
     # array (old velocity indexing), giving garbage fluxes and crashes.
+    # Same spectrum as the sum of the reference 101x101 map within 3 % (1.5 % in January
+    # 2027): the rays were shifted by half the map diagonal, missing the disc (star only).
     if not compute_models:
         pytest.skip("Only run when computing models")
     root_dir = "ref3.0_mol_spectrum"
@@ -402,6 +404,48 @@ def test_mol_spectrum_circular_pixels():
     assert np.abs(sN - s1).max() < 1e-3 * s1.max()
     # axes (azimuth, inclination, transition, velocity, y, x): symmetric in velocity
     assert np.allclose(s1, np.flip(s1, axis=3), rtol=1e-5)
+    ref = fits.getdata(output_file(test_dir+"/test_data/ref3.0/data_CO/lines.fits.gz")).astype(float).sum(axis=(-2,-1))
+    s1 = s1.sum(axis=(-2,-1))
+    print("circular pixels / map, integrated line:", s1.sum(axis=-1) / ref.sum(axis=-1))
+    assert np.all(abs(s1.sum(axis=-1) / ref.sum(axis=-1) - 1) < 0.03), "spectrum differs from the map"
+    assert np.all(abs(s1 - ref).max(axis=-1) < 0.03 * ref.max(axis=-1)), "spectrum differs from the map"
+
+
+def test_mol_map_zoom():
+    # Line maps with the same pixel size: 100x100 map, 50x50 map with -zoom 2 and 100x60 map.
+    # The zoomed and rectangular maps are the central parts of the full map (same rays, no
+    # Monte Carlo dust-scattered continuum): identical, except the 4 star pixels (stellar flux
+    # from random rays: ~2e-5 of the channel peak).
+    # The corner of the line maps ignored the zoom and the grid shape: the disc was off-centre
+    # (by a quarter of the map with -zoom 2) while the star was centred.
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "ref3.0_mol_zoom"
+    clean_results(root_dir)
+    os.makedirs(root_dir, exist_ok=True)
+    maps = {}
+    for name, grid, opt in [("full", "100 100", ""), ("zoom", "50 50", " -zoom 2"), ("rect", "100 60", "")]:
+        para = root_dir+"/"+name+".para"
+        make_para("test_data/ref3.0/ref3.0.para", para,
+                  {"grid (nx,ny)": set_first_values(grid),
+                   "RT: imin, imax, n_incl": set_first_values("45. 45. 1")})
+        run_dir = root_dir+"/"+name
+        os.makedirs(run_dir+"/data_th")
+        shutil.copy("test_data/ref3.0/data_th/Temperature.fits.gz", run_dir+"/data_th")
+        run_mcfost(para, run_dir, "-mol -no_T -no_mol_subpixels -no_mol_dust_scatt"+opt)
+        # axes (azimuth, inclination, transition, velocity, y, x)
+        maps[name] = fits.getdata(output_file(run_dir+"/data_CO/lines.fits.gz")).astype(float)
+    full = maps["full"]
+    for name, sub in [("zoom", full[..., 25:75, 25:75]), ("rect", full[..., 20:80, :])]:
+        assert maps[name].shape == sub.shape
+        diff = np.abs(maps[name] - sub) / sub.max(axis=(-2,-1), keepdims=True)
+        ny, nx = diff.shape[-2:]
+        star = (slice(None),) * (diff.ndim - 2) + (slice(ny//2-1, ny//2+1), slice(nx//2-1, nx//2+1))
+        err_star = diff[star].max()
+        diff[star] = 0.0
+        print(f"{name}: max difference / channel peak = {diff.max():.2e} (star pixels: {err_star:.2e})")
+        assert diff.max() < 1e-6, f"{name} map differs from the central part of the full map"
+        assert err_star < 1e-3, f"{name}: star pixels differ from the full map"
 
 
 def test_mol_tau_surface():
@@ -791,8 +835,11 @@ def test_pressure_broadening():
     # - line wings (10-75 km/s, >> Doppler width): spectrum = sum over cells of
     #   emission x Gamma / (pi (v^2 + Gamma^2)) (1 + 3 Delta^2 / (2 v^2)), in LTE.
     #   normalised with the Gaussian spectrum (option off). The spectral shape is tested to 1%,
-    #   the level to 15% (pixels of 2.3 au: the inner disc, which dominates the wings, is
-    #   under-resolved)
+    #   the level to 3% (0.997-0.999 with pixels of 1.2 au and the sub-pixels around the inner
+    #   rim only, -no_mol_subpixels, January 2027; 1.000-1.001 with the default flux criterion,
+    #   but 7x slower). With 2.3 au pixels, the inner disc, which dominates the wings, is
+    #   under-resolved: shape 1.6-5 % off, also with the flux criterion (1 % of the peak channel,
+    #   the wings are far below it)
     # Same tests with -pressure_broadening_lamda: Gamma_nu = sum of the LAMDA inelastic rates out
     # of both levels / (4 pi) (p-H2 and o-H2 of co@xpol.dat, thermal ortho/para ratio), plus the
     # HITRAN He term (no He in co@xpol.dat); and with a file with He rates (p-H2 rates of co@xpol.dat
@@ -805,7 +852,7 @@ def test_pressure_broadening():
     make_para("test_data/ref3.0/ref3.0.para", root_dir+"/pb.para",
               {"dust mass,  gas-to-dust": set_first_values("1.e-9 1.e11"),
                "vmax (km.s^-1), n_speed": set_first_values("100.0 50"),
-               "grid (nx,ny), size": set_first_values("301 301"),
+               "grid (nx,ny), size": set_first_values("601 601"),
                "cst molecule abundance": set_first_values("T 1.e-15"),
                "RT: imin, imax, n_incl": set_first_values("0 0.0 1")})
     # HITRAN (Gordon et al. 2022) line-shape parameters for CO J=1-0 and 3-2
@@ -821,13 +868,13 @@ def test_pressure_broadening():
         os.makedirs(root_dir+"/"+d+"/data_th")
         shutil.copy("test_data/ref3.0/data_th/Temperature.fits.gz", root_dir+"/"+d+"/data_th")
     run_mcfost("pb.para", "struct", "-disk_struct", cwd=root_dir, timeout=60)
-    run_mcfost("pb.para", "off", "-mol -no_T -no_SED -no_mol_dust_scatt", cwd=root_dir, timeout=300)
+    run_mcfost("pb.para", "off", "-mol -no_T -no_SED -no_mol_dust_scatt -no_mol_subpixels", cwd=root_dir, timeout=300)
     stdout = {}
-    stdout["on"] = run_mcfost("pb.para", "on", "-mol -no_T -no_SED -no_mol_dust_scatt -pressure_broadening",
+    stdout["on"] = run_mcfost("pb.para", "on", "-mol -no_T -no_SED -no_mol_dust_scatt -no_mol_subpixels -pressure_broadening",
                               cwd=root_dir, timeout=300)
-    stdout["lamda"] = run_mcfost("pb.para", "lamda", "-mol -no_T -no_SED -no_mol_dust_scatt -pressure_broadening_lamda",
+    stdout["lamda"] = run_mcfost("pb.para", "lamda", "-mol -no_T -no_SED -no_mol_dust_scatt -no_mol_subpixels -pressure_broadening_lamda",
                                  cwd=root_dir, timeout=300)
-    stdout["lamda_he"] = run_mcfost("pb_he.para", "lamda_he", "-mol -no_T -no_SED -no_mol_dust_scatt "
+    stdout["lamda_he"] = run_mcfost("pb_he.para", "lamda_he", "-mol -no_T -no_SED -no_mol_dust_scatt -no_mol_subpixels "
                                     "-pressure_broadening_lamda", cwd=root_dir, timeout=300)
     assert stdout["lamda"].count("He from HITRAN") == 2
     assert stdout["lamda_he"].count("He from the molecular file") == 2
@@ -891,7 +938,7 @@ def test_pressure_broadening():
             ratio = spec[d][wing] / (norm * ref)
             assert np.abs(ratio / ratio.mean() - 1).max() < 0.01, f"{d}, J={Ju}: wing shape"
             print(f"{d}, J={Ju}: wing level MCFOST / reference = {ratio.mean():.3f}")
-            assert 0.85 < ratio.mean() < 1.02, f"{d}, J={Ju}: wing level {ratio.mean():.3f}" # 0.97 and 0.93
+            assert abs(ratio.mean() - 1) < 0.03, f"{d}, J={Ju}: wing level {ratio.mean():.3f}"
     for d in ["on", "lamda", "lamda_he"]:
         line = [l for l in stdout[d].splitlines() if "Pressure broadening: max a" in l][0]
         a = float(line.split("=")[1].split(",")[0])
@@ -1427,6 +1474,37 @@ def test_pinte2009_temperature(case, opt):
         print(code, "temperature ratio at R =", R, "au:", ratio.min(), ratio.max(), "median", np.median(ratio))
         assert abs(np.median(ratio) - 1) < 0.05, f"temperature at R = {R} au differs from {code}"
         assert np.all(abs(ratio - 1) < 0.25), f"temperature at R = {R} au differs from {code}"
+
+
+def test_image_inner_rim():
+    # Images of a disc whose inner rim (0.1 au) is much smaller than a pixel (3.6 au): the
+    # pixels near the star must be sub-divided finely enough to resolve the rim. Pinte et al.
+    # (2009) disc, tau = 1e3, 1 um, thermal emission (ray traced, no Monte Carlo noise for a
+    # given temperature) integrated over the image, compared with an image zoomed 450 times
+    # (2 au field, rim resolved, within 0.3 % of the same image without adaptive sub-pixels).
+    # Without the geometric refinement near the rim, the rim was missed or over-weighted:
+    # 6e-5 to 0.3 of the zoomed flux at 3 inclinations (January 2027); now within 1 %.
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "Pinte2009_inner_rim"
+    clean_results(root_dir)
+    os.makedirs(root_dir, exist_ok=True)
+    para = root_dir+"/rim.para"
+    make_para("benchmarks/Pinte2009/Pinte2009_tau=1e3.para", para,
+              {"nbr_photons_eq_th": set_first_value("1.28e5"),
+               "compute temperature?": set_first_values("T F F"),
+               "RT: imin, imax, n_incl": set_first_values("0. 90. 3")})
+    run_mcfost(para, root_dir, "-star_bb")
+    run_mcfost(para, root_dir, "-star_bb -img 1.0")
+    os.rename(root_dir+"/data_1.0", root_dir+"/data_1.0_coarse")
+    run_mcfost(para, root_dir, "-star_bb -img 1.0 -zoom 450")
+
+    # (Stokes + contributions, az, incl, y, x), thermal emission is the 7th image
+    coarse = fits.getdata(output_file(root_dir+"/data_1.0_coarse/RT.fits.gz")).astype(np.float64)
+    zoom = fits.getdata(output_file(root_dir+"/data_1.0/RT.fits.gz")).astype(np.float64)
+    ratio = coarse[6,0].sum(axis=(-2,-1)) / zoom[6,0].sum(axis=(-2,-1))
+    print("1 um thermal flux, coarse / zoomed image:", ratio)
+    assert np.all(abs(ratio - 1) < 0.03), "inner rim not resolved in the 1 um image"
 
 
 def test_sublimation_image():
