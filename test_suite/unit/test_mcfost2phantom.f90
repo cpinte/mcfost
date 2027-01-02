@@ -13,6 +13,11 @@ program test_mcfost2phantom
   ! more particles than the first: mcfost must stop with an error (test_unit.py).
   ! With the argument "dust", one dust species (dustfrac 0.01): the dust mass of the
   ! model must follow the gas mass of the particles (test_unit.py reads it).
+  ! With the argument "frad", two dust species (1 and 100 micron) and the radiation pressure
+  ! (compute_Frad): accelerations finite, 0 for the particles ignored by mcfost, ghosts with the
+  ! acceleration of their main particle, beta of the
+  ! 1 micron grains of order 0.1 where the disc is illuminated, pointing away from the star,
+  ! and at least 10 times smaller for the 100 micron grains in 90 % of the illuminated particles.
   ! Built by "make unit_tests" in src/ and run by test_suite/test_unit.py, from
   ! test_suite/ (parameter file unit/mcfost2phantom.para). Exits with status 1 on failure.
 
@@ -48,6 +53,16 @@ program test_mcfost2phantom
      call finish()
   endif
 
+  if (mode == "frad") then
+     ndusttypes = 2
+     call init_mcfost_phantom("unit/mcfost2phantom.para", ndusttypes, .false., "", SPH_limits, ierr, &
+          max_particles=maxp)
+     call check(ierr == 0, "init_mcfost_phantom with 2 dust species")
+     call run_disc(5000, 1, "frad call 1: 5000 particles, 2 dust species", Teff=4000.0_dp, ghosts=.true., with_frad=.true.)
+     call run_disc(6000, 1, "frad call 2: 6000 particles, 2 dust species", Teff=4000.0_dp, with_frad=.true.)
+     call finish()
+  endif
+
   if (mode == "overflow") then
      call init_mcfost_phantom("unit/mcfost2phantom.para", ndusttypes, .false., "", SPH_limits, ierr)
      call run_disc(5000, 1, "overflow call 1: 5000 particles")
@@ -77,11 +92,12 @@ program test_mcfost2phantom
 
 contains
 
-  subroutine run_disc(np, nptmass, label, Teff, ghosts)
+  subroutine run_disc(np, nptmass, label, Teff, ghosts, with_frad)
     integer, intent(in) :: np, nptmass
     character(len=*), intent(in) :: label
     real(dp), intent(in), optional :: Teff ! of the central sink, with a luminosity of 1 Lsun
     logical, intent(in), optional :: ghosts ! particles 1-10 accreted (h < 0), 12 on 11, 14 and 15 on 13
+    logical, intent(in), optional :: with_frad ! radiation pressure (needs 2 dust species)
 
     real(dp), parameter :: Lsun_W = 3.828e26_dp
 
@@ -92,6 +108,10 @@ contains
     real(dp) :: grainsize(ndusttypes), graindens(ndusttypes), dudt(0), massoftype(ntypes), mu_gas
     integer :: npoftype(ntypes), i, n_T, ierr_run
     real(dp) :: r, phi, z, H, sigma, rho, m, vk, u(3)
+    real(dp), allocatable :: Frad(:,:,:), beta1(:), cos_r(:), ratio(:)
+    integer, allocatable :: top(:)
+    logical :: lfrad
+    integer :: n_top, n_sel
 
     allocate(xyzh(4,np), vxyzu(4,np), xyzmh_ptmass(nsinkproperties,maxptmass), vxyz_ptmass(3,maxptmass), &
          dustfrac(ndusttypes,np), T_gas(np), iphase(np), apr_level(np), Tphantom(np), n_packets(np))
@@ -123,6 +143,12 @@ contains
     if (ndusttypes > 0) then
        dustfrac = 0.01_dp ; grainsize = 1.0e-4_dp/udist ; graindens = 3.0_dp/(umass/udist**3)
     endif
+    lfrad = .false.
+    if (present(with_frad)) lfrad = with_frad
+    if (lfrad) then ! 1 and 100 micron
+       dustfrac = 0.005_dp ; grainsize = [1.0e-4_dp, 1.0e-2_dp]/udist
+    endif
+    allocate(Frad(3,ndusttypes,np))
     npoftype = np ; massoftype = m
 
     ! sinks: the star at the centre, then a planet at 50 au. When the star has a Teff from
@@ -142,8 +168,8 @@ contains
 
     call run_mcfost_phantom(np, nptmass, ntypes, ndusttypes, 1, npoftype, xyzh, vxyzu, iphase, grainsize, &
          graindens, dustfrac, massoftype, xyzmh_ptmass, vxyz_ptmass, hfact, umass, utime, udist, 0, dudt, &
-         .false., SPH_limits, Tphantom, n_packets, mu_gas, ierr_run, write_T_files=.false., ISM=0, &
-         T_gas=T_gas, apr_level=apr_level, use_apr=.false.)
+         lfrad, SPH_limits, Tphantom, n_packets, mu_gas, ierr_run, write_T_files=.false., ISM=0, &
+         T_gas=T_gas, apr_level=apr_level, use_apr=.false., Frad=Frad)
 
     ! every gas particle kept by mcfost (all but a few percent at the outer edge) has a
     ! dust temperature; the others are flagged with -1. Particles at the 1 K floor are
@@ -168,6 +194,40 @@ contains
                label//": ghosts of a triplet")
           write(*,*) label, ": T of particles 9-15:", Tphantom(9:15)
        endif
+    endif
+
+    if (lfrad) then
+       ! acceleration in code units (G = M = 1): beta = |a| r^2 for the central star
+       allocate(beta1(np), cos_r(np), ratio(np), top(np))
+       call check(all(abs(Frad) < huge(1.0_dp)) .and. all(Frad == Frad), label//": finite accelerations")
+       call check(all(pack(sum(sum(abs(Frad), dim=1), dim=1), Tphantom == -1.) == 0.0_dp), &
+            label//": no acceleration for the particles ignored by mcfost")
+       if (present(ghosts)) then
+          if (ghosts) call check(all(Frad(:,:,12) == Frad(:,:,11)) .and. all(Frad(:,:,14) == Frad(:,:,13)) .and. &
+               all(Frad(:,:,15) == Frad(:,:,13)) .and. any(Frad(:,:,11) /= 0.0_dp), &
+               label//": ghosts get the acceleration of their main particle")
+       endif
+       do i=1, np
+          r = sqrt(sum(xyzh(1:3,i)**2))
+          beta1(i) = sqrt(sum(Frad(:,1,i)**2)) * r**2
+          cos_r(i) = sum(Frad(:,1,i) * xyzh(1:3,i)) / max(sqrt(sum(Frad(:,1,i)**2)) * r, tiny(1.0_dp))
+          ratio(i) = sqrt(sum(Frad(:,1,i)**2)) / max(sqrt(sum(Frad(:,2,i)**2)), tiny(1.0_dp))
+       enddo
+       ! particles with the 10 % largest beta: illuminated layers
+       n_top = np/10
+       top = 0 ; n_sel = 0
+       do i=1, np
+          if (count(beta1 > beta1(i)) < n_top) then
+             n_sel = n_sel + 1 ; top(n_sel) = i
+          endif
+       enddo
+       write(*,*) label, ": beta (1 micron) max", maxval(beta1), ", mean of the top 10 %", &
+            sum(beta1(top(1:n_sel)))/n_sel, ", mean cos to radial", sum(cos_r(top(1:n_sel)))/n_sel, &
+            ", a(1 um)/a(100 um) > 10 for", count(ratio(top(1:n_sel)) > 10.0_dp), "of", n_sel
+       call check(maxval(beta1) > 0.02_dp .and. maxval(beta1) < 2.0_dp, label//": beta of the 1 micron grains")
+       call check(sum(cos_r(top(1:n_sel)))/n_sel > 0.9_dp, label//": acceleration away from the star")
+       ! smaller ratio where the local radiation is mostly reprocessed infrared (small Q_pr at 1 micron)
+       call check(count(ratio(top(1:n_sel)) > 10.0_dp) > 0.9_dp*n_sel, label//": 1 micron pushed more than 100 micron")
     endif
 
   end subroutine run_disc

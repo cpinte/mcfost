@@ -40,6 +40,15 @@ def test_mcfost2phantom_overflow(build_unit_tests):
     assert "more particles than allocated by mcfost" in result.stdout
 
 
+def test_mcfost2phantom_radiation_pressure(build_unit_tests):
+    # library called with two dust species (1 and 100 micron) and compute_Frad: accelerations
+    # per dust type returned in code units (checks in test_mcfost2phantom.f90)
+    result = subprocess.run([os.path.join(_unit_dir, "test_mcfost2phantom"), "frad"],
+                            capture_output=True, text=True, cwd=_test_dir)
+    print(result.stdout)
+    assert result.returncode == 0, result.stdout
+
+
 def test_mcfost2phantom_dust_mass(build_unit_tests):
     # library called with one dust species: the dust mass of the model follows the gas
     # mass of the particles (1e-2 Msun) with the gas-to-dust ratio of the parameter file

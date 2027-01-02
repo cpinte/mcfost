@@ -47,6 +47,7 @@ module parameters
 
   logical :: lRE_LTE, lRE_nLTE, lnRE, lonly_LTE, lonly_nLTE
   logical :: loutput_J, loutput_J_step1, loutput_UV_field, lxJ_abs, lxJ_abs_step1
+  logical :: lradiation_pressure ! radiation pressure on the dust grains, computed in the temperature step
   logical :: lMRW, lMRW_user ! lMRW_user: -mrw or -no_mrw given (MRW on by default)
 
   ! Scattering calculation method: to choose to optimize memory size and CPU time

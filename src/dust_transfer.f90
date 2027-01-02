@@ -775,6 +775,7 @@ subroutine dust_transfer_sub()
            call timer_start(t_output)
            call ecriture_sed(1)
            call timer_stop(t_output)
+           if (lradiation_pressure) call write_radiation_pressure()
         endif
         call reset_sed() ! for the next step
      endif
@@ -926,7 +927,7 @@ subroutine run_thermal_mc(lwrite_output)
   ! C. Pinte
   ! 07/2026 — Extracted from dust_transfer_sub
 
-  use radiation_field, only : reset_radiation_field
+  use radiation_field, only : reset_radiation_field, init_radiation_pressure
   use MRW, only : reset_MRW_counters, print_MRW_counters
   implicit none
 
@@ -942,6 +943,7 @@ subroutine run_thermal_mc(lwrite_output)
 
   ! Reset energy and temperature arrays for clean iteration state
   call reset_radiation_field()
+  call init_radiation_pressure()
   call reset_temperature()
   ! With lhydrostatic, run_thermal_mc is called once per iteration with
   ! lwrite_output=.false.: the SED is reset here so iterations do not accumulate,
@@ -1049,6 +1051,9 @@ subroutine run_thermal_mc(lwrite_output)
      write (*,'(" Temperature calculation complete in ", F5.2, "s")')  time
   endif
   if (loutput_J_step1) call ecriture_J(1)
+  ! returned to phantom in library mode; with hydrostatic or sublimation iterations, written once
+  ! after the loop (lwrite_output=.false. during the iterations)
+  if (lradiation_pressure .and. lwrite .and. (.not.lmcfost_lib)) call write_radiation_pressure()
 
   return
 
@@ -1581,7 +1586,7 @@ subroutine propagate_packet(id, pkt)
        mrw_chain_mode, z_extrap_MRW, lmrw_after_abs, lmrw_cutoff, gamma_cut_MRW, make_MRW_step_cutoff, &
        n_MRW_walks, n_MRW_leaks
   use thermal_emission, only : compute_MRW_opacities, im_reemission_LTE, compute_MRW_band_opacities, &
-       im_reemission_LTE_band, chi_tr_MRW
+       im_reemission_LTE_band, chi_tr_MRW, save_radiation_pressure_MRW
   use radiation_field, only : xKJ_abs, xN_abs
 
   integer, intent(in) :: id
@@ -1590,6 +1595,7 @@ subroutine propagate_packet(id, pkt)
   real(kind=dp), dimension(4,4) :: M
   real(kind=dp) :: u1,v1,w1, phi, cospsi
   real(kind=dp) :: d, d_step, chi_trans_cell, kappa_abs_ref, ct, sigma_leak
+  real(kind=dp) :: x_w, y_w, z_w ! start of a walk, for the radiation pressure estimator
   logical :: lmrw_done, lleak
   integer :: step_count
   integer :: igrain, itheta
@@ -1631,6 +1637,7 @@ subroutine propagate_packet(id, pkt)
 
      ! Modified Random Walk (MRW, Min et al. 2009; Robitaille 2010):
      ! Accelerate photon diffusion in optically thick cells during thermal equilibrium calculation
+     ! Radiation pressure: a walk adds its displacement to the flux estimator (save_radiation_pressure_walk)
      if (lMRW .and. letape_th .and. lonly_LTE .and. (.not. lmono) .and. (.not. lxJ_abs_step1) .and. &
           (.not. flag_star) .and. (.not. flag_ISM) .and. (n_iteractions_in_cell >= n_min_interactions_MRW) .and. &
           (.not. (lmrw_after_abs .and. flag_scatt)) .and. (icell > 0) .and. (icell <= n_cells)) then
@@ -1645,6 +1652,7 @@ subroutine propagate_packet(id, pkt)
               if (chi_tr_MRW(lambda, p_icell) * kappa_factor(icell) * d_step >= gamma_cut_MRW) then
                  call compute_MRW_band_opacities(id, icell, d_step, chi_trans_cell, kappa_abs_ref, sigma_leak)
                  if (d_step * chi_trans_cell > gamma_MRW) then
+                    x_w = x ; y_w = y ; z_w = z
                     call make_MRW_step_cutoff(id, pkt, d_step, chi_trans_cell, sigma_leak, ct, lleak)
                     n_MRW_walks(id) = n_MRW_walks(id) + 1
                     if (lleak) n_MRW_leaks(id) = n_MRW_leaks(id) + 1
@@ -1652,6 +1660,9 @@ subroutine propagate_packet(id, pkt)
                     ! Continuous path-length absorption deposition of the thick band
                     xKJ_abs(icell, id) = xKJ_abs(icell, id) + kappa_abs_ref * ct * Stokes(1)
                     if (lsave_n_packet_per_cell) xN_abs(icell, 1, id) = xN_abs(icell, 1, id) + 1.0_dp
+                    ! thick band
+                    if (lradiation_pressure) call save_radiation_pressure_MRW(id, icell, d_step, .true., &
+                         Stokes(1), x_w,y_w,z_w, x,y,z)
 
                     ! Wavelength at the updated temperature: thin band after a leak (the packet is then
                     ! transported explicitly), thick band after an escape through the sphere surface
@@ -1679,6 +1690,7 @@ subroutine propagate_packet(id, pkt)
                     if (step_count > n_mrw_step_max) exit
 
                     d_step = (1.0_dp - mrw_wall_safety) * d
+                    x_w = x ; y_w = y ; z_w = z
                     if ((mrw_chain_mode == 2) .and. (step_count > 1)) then
                        call make_MRW_step(id, pkt, d_step, chi_trans_cell, ct, 0.0_dp)
                     else
@@ -1688,6 +1700,8 @@ subroutine propagate_packet(id, pkt)
                     ! Continuous path-length absorption deposition (matching save_radiation_field)
                     xKJ_abs(icell, id) = xKJ_abs(icell, id) + kappa_abs_ref * ct * Stokes(1)
                     if (lsave_n_packet_per_cell) xN_abs(icell, 1, id) = xN_abs(icell, 1, id) + 1.0_dp
+                    if (lradiation_pressure) call save_radiation_pressure_MRW(id, icell, d_step, .false., &
+                         Stokes(1), x_w,y_w,z_w, x,y,z)
 
                     lmrw_done = .true.
                     n_MRW_walks(id) = n_MRW_walks(id) + 1

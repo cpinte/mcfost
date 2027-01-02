@@ -201,6 +201,7 @@ contains
     use disk_physics, only : compute_othin_sublimation_radius
     use mem
     use reconstruct_from_moments
+    use radiation_field, only : a_Frad_bins
 
     integer, intent(in) :: n_SPH, ndusttypes
     real(dp), dimension(:), allocatable, intent(inout) :: x,y,z,h,massgas!,rho, !move rho to allocatable, assuming not always allocated
@@ -250,6 +251,9 @@ contains
     write(*,*) "x =", minval(x), maxval(x)
     write(*,*) "y =", minval(y), maxval(y)
     write(*,*) "z =", minval(z), maxval(z)
+
+    ! radiation pressure bins: grain sizes, unless set to the dust types below
+    if (allocated(a_Frad_bins)) deallocate(a_Frad_bins)
 
     if (ndusttypes >= 1) then
        write(*,*) "Found", n_SPH, " hydro sites with ", ndusttypes, "dust grains."
@@ -506,6 +510,11 @@ contains
              call error("grains size must be > 0 in SPH file")
           endif
        enddo
+
+       ! Radiation pressure: one bin per dust type, at the mcfost size of the dust type
+       if (allocated(a_Frad_bins)) deallocate(a_Frad_bins)
+       allocate(a_Frad_bins(ndusttypes))
+       a_Frad_bins(:) = a_SPH(2:ndusttypes+1)
 
        Mtot = 0. ; Mtot_dust = 0.
        do icell=1,n_cells

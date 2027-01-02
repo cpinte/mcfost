@@ -30,7 +30,7 @@ module thermal_emission
        repartition_wl_em, repartition_energie, allocate_thermal_energy, set_min_temperature, &
        reset_temperature, reset_thermal_state, &
        init_MRW_opacities, compute_MRW_opacities, eval_MRW_opacities_at_T, &
-       compute_MRW_band_opacities, im_reemission_LTE_band
+       compute_MRW_band_opacities, im_reemission_LTE_band, MRW_flux_weights, save_radiation_pressure_MRW
 
   private
 
@@ -1031,6 +1031,69 @@ subroutine compute_MRW_band_opacities(id, icell, d, chi_trans_cell, kappa_abs_re
   endif
 
 end subroutine compute_MRW_band_opacities
+
+!********************************************************************
+
+subroutine MRW_flux_weights(id, icell, d, lband, w_lambda)
+  ! Spectral weights of the diffusion flux in a walk, for the radiation pressure estimator:
+  ! F_lambda ~ (dB_lambda/dT) / chi_tr(lambda) at the live temperature, normalised to 1.
+  ! lband (frequency cutoff, lmrw_cutoff): thick band of a walk of radius d [AU] only
+
+  use MRW, only : gamma_cut_MRW
+
+  integer, intent(in) :: id, icell
+  real(kind=dp), intent(in) :: d
+  logical, intent(in) :: lband
+  real(kind=dp), dimension(n_lambda), intent(out) :: w_lambda
+
+  integer :: p_icell, Ti, T1, T2, lambda
+  real :: Temp
+  real(kind=dp) :: frac, chi_cut, wgt, total
+
+  w_lambda(:) = 0.0_dp
+  if ((.not.allocated(chi_tr_MRW)) .or. (.not.allocated(dB_dT_MRW))) call error("MRW_flux_weights: MRW tables not allocated")
+  p_icell = merge(icell, icell1, lvariable_dust)
+  call Temp_LTE(id, icell, Ti, Temp, frac)
+  T2 = min(max(Ti, 2), n_T)
+  T1 = T2 - 1
+  if (lband) then
+     chi_cut = gamma_cut_MRW / (d * kappa_factor(icell))
+  else
+     chi_cut = 0.0_dp
+  endif
+
+  total = 0.0_dp
+  do lambda = 1, n_lambda
+     if (chi_tr_MRW(lambda, p_icell) <= 0.0_dp) cycle
+     if (chi_tr_MRW(lambda, p_icell) < chi_cut) cycle
+     wgt = (1.0_dp - frac) * dB_dT_MRW(lambda, T1) + frac * dB_dT_MRW(lambda, T2)
+     if (wgt <= 0.0_dp) cycle
+     w_lambda(lambda) = wgt / chi_tr_MRW(lambda, p_icell)
+     total = total + w_lambda(lambda)
+  enddo
+  if (total > tiny_dp) w_lambda(:) = w_lambda(:) / total
+
+end subroutine MRW_flux_weights
+
+!********************************************************************
+
+subroutine save_radiation_pressure_MRW(id, icell, d, lband, E, x0,y0,z0, x1,y1,z1)
+  ! Radiation pressure estimator of a walk of radius d [AU] from (x0,y0,z0) to (x1,y1,z1), packet
+  ! energy E: displacement shared between the wavelengths with the diffusion flux weights
+  ! (lband: thick band only, frequency cutoff)
+
+  use radiation_field, only : save_radiation_pressure_walk
+
+  integer, intent(in) :: id, icell
+  real(kind=dp), intent(in) :: d, E, x0,y0,z0, x1,y1,z1
+  logical, intent(in) :: lband
+
+  real(kind=dp), dimension(n_lambda) :: w_lambda
+
+  call MRW_flux_weights(id, icell, d, lband, w_lambda)
+  call save_radiation_pressure_walk(icell, E, x0,y0,z0, x1,y1,z1, w_lambda)
+
+end subroutine save_radiation_pressure_MRW
 
 !********************************************************************
 
