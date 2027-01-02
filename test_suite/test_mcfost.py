@@ -379,6 +379,8 @@ def test_mol_spectrum_circular_pixels():
     # symmetric image: same spectrum with 1 thread and with all threads (F5), and
     # symmetric in velocity. The symmetrisation used to write outside the spectrum
     # array (old velocity indexing), giving garbage fluxes and crashes.
+    # Same spectrum as the sum of the reference 101x101 map within 3 % (1.5 % in January
+    # 2027): the rays were shifted by half the map diagonal, missing the disc (star only).
     if not compute_models:
         pytest.skip("Only run when computing models")
     root_dir = "ref3.0_mol_spectrum"
@@ -401,6 +403,11 @@ def test_mol_spectrum_circular_pixels():
     assert np.abs(sN - s1).max() < 1e-3 * s1.max()
     # axes (azimuth, inclination, transition, velocity, y, x): symmetric in velocity
     assert np.allclose(s1, np.flip(s1, axis=3), rtol=1e-5)
+    ref = fits.getdata(output_file(test_dir+"/test_data/ref3.0/data_CO/lines.fits.gz")).astype(float).sum(axis=(-2,-1))
+    s1 = s1.sum(axis=(-2,-1))
+    print("circular pixels / map, integrated line:", s1.sum(axis=-1) / ref.sum(axis=-1))
+    assert np.all(abs(s1.sum(axis=-1) / ref.sum(axis=-1) - 1) < 0.03), "spectrum differs from the map"
+    assert np.all(abs(s1 - ref).max(axis=-1) < 0.03 * ref.max(axis=-1)), "spectrum differs from the map"
 
 
 def test_mol_tau_surface():
@@ -698,8 +705,11 @@ def test_pressure_broadening():
     # - line wings (10-75 km/s, >> Doppler width): spectrum = sum over cells of
     #   emission x Gamma / (pi (v^2 + Gamma^2)) (1 + 3 Delta^2 / (2 v^2)), in LTE.
     #   normalised with the Gaussian spectrum (option off). The spectral shape is tested to 1%,
-    #   the level to 15% (pixels of 2.3 au: the inner disc, which dominates the wings, is
-    #   under-resolved)
+    #   the level to 3% (0.997-0.999 with pixels of 1.2 au and the sub-pixels around the inner
+    #   rim only, -no_mol_subpixels, January 2027; 1.000-1.001 with the default flux criterion,
+    #   but 7x slower). With 2.3 au pixels, the inner disc, which dominates the wings, is
+    #   under-resolved: shape 1.6-5 % off, also with the flux criterion (1 % of the peak channel,
+    #   the wings are far below it)
     # Same tests with -pressure_broadening_lamda: Gamma_nu = sum of the LAMDA inelastic rates out
     # of both levels / (4 pi) (p-H2 and o-H2 of co@xpol.dat, thermal ortho/para ratio), plus the
     # HITRAN He term (no He in co@xpol.dat); and with a file with He rates (p-H2 rates of co@xpol.dat
@@ -712,7 +722,7 @@ def test_pressure_broadening():
     make_para("test_data/ref3.0/ref3.0.para", root_dir+"/pb.para",
               {"dust mass,  gas-to-dust": set_first_values("1.e-9 1.e11"),
                "vmax (km.s^-1), n_speed": set_first_values("100.0 50"),
-               "grid (nx,ny), size": set_first_values("301 301"),
+               "grid (nx,ny), size": set_first_values("601 601"),
                "cst molecule abundance": set_first_values("T 1.e-15"),
                "RT: imin, imax, n_incl": set_first_values("0 0.0 1")})
     # HITRAN (Gordon et al. 2022) line-shape parameters for CO J=1-0 and 3-2
@@ -728,13 +738,13 @@ def test_pressure_broadening():
         os.makedirs(root_dir+"/"+d+"/data_th")
         shutil.copy("test_data/ref3.0/data_th/Temperature.fits.gz", root_dir+"/"+d+"/data_th")
     run_mcfost("pb.para", "struct", "-disk_struct", cwd=root_dir, timeout=60)
-    run_mcfost("pb.para", "off", "-mol -no_T -no_SED -no_mol_dust_scatt", cwd=root_dir, timeout=300)
+    run_mcfost("pb.para", "off", "-mol -no_T -no_SED -no_mol_dust_scatt -no_mol_subpixels", cwd=root_dir, timeout=300)
     stdout = {}
-    stdout["on"] = run_mcfost("pb.para", "on", "-mol -no_T -no_SED -no_mol_dust_scatt -pressure_broadening",
+    stdout["on"] = run_mcfost("pb.para", "on", "-mol -no_T -no_SED -no_mol_dust_scatt -no_mol_subpixels -pressure_broadening",
                               cwd=root_dir, timeout=300)
-    stdout["lamda"] = run_mcfost("pb.para", "lamda", "-mol -no_T -no_SED -no_mol_dust_scatt -pressure_broadening_lamda",
+    stdout["lamda"] = run_mcfost("pb.para", "lamda", "-mol -no_T -no_SED -no_mol_dust_scatt -no_mol_subpixels -pressure_broadening_lamda",
                                  cwd=root_dir, timeout=300)
-    stdout["lamda_he"] = run_mcfost("pb_he.para", "lamda_he", "-mol -no_T -no_SED -no_mol_dust_scatt "
+    stdout["lamda_he"] = run_mcfost("pb_he.para", "lamda_he", "-mol -no_T -no_SED -no_mol_dust_scatt -no_mol_subpixels "
                                     "-pressure_broadening_lamda", cwd=root_dir, timeout=300)
     assert stdout["lamda"].count("He from HITRAN") == 2
     assert stdout["lamda_he"].count("He from the molecular file") == 2
@@ -798,7 +808,7 @@ def test_pressure_broadening():
             ratio = spec[d][wing] / (norm * ref)
             assert np.abs(ratio / ratio.mean() - 1).max() < 0.01, f"{d}, J={Ju}: wing shape"
             print(f"{d}, J={Ju}: wing level MCFOST / reference = {ratio.mean():.3f}")
-            assert 0.85 < ratio.mean() < 1.02, f"{d}, J={Ju}: wing level {ratio.mean():.3f}" # 0.97 and 0.93
+            assert abs(ratio.mean() - 1) < 0.03, f"{d}, J={Ju}: wing level {ratio.mean():.3f}"
     for d in ["on", "lamda", "lamda_he"]:
         line = [l for l in stdout[d].splitlines() if "Pressure broadening: max a" in l][0]
         a = float(line.split("=")[1].split(",")[0])

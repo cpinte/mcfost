@@ -50,6 +50,7 @@ subroutine set_default_variables()
   lpah=.false.
   limg=.false.
   lorigine=.false.
+  lmol_subpixels=.true.
   lmol_dust_scatt=.true.
   lforce_rt1=.false.
   laggregate=.false.
@@ -533,6 +534,9 @@ subroutine initialisation_mcfost()
         i_arg = i_arg+1
      case("-origin")
         lorigine=.true.
+        i_arg = i_arg+1
+     case("-no_mol_subpixels")
+        lmol_subpixels=.false.
         i_arg = i_arg+1
      case("-no_mol_dust_scatt")
         lmol_dust_scatt=.false.
@@ -2246,6 +2250,10 @@ subroutine display_help()
   write(*,*) "        : -Nrays_mc_step <Nray> : Number of rays for angular quadrature in Monte Carlo step"
   write(*,*) " Options related to molecular emission"
   write(*,*) "        : -no_mol_dust_scatt : no dust scattered continuum in the line maps (absorption only)"
+  write(*,*) "        : -no_mol_subpixels : line maps: sub-pixels only refined around inner rims smaller"
+  write(*,*) "                       than a pixel, for quick previews. Default: also refined until the"
+  write(*,*) "                       channels converge (1 % of the peak of the pixel), as for the"
+  write(*,*) "                       continuum images"
   write(*,*) "        : -freeze-out <T>"
   write(*,*) "        : -freeze-out_depletion <relative depletion> between 0 and 1"
   write(*,*) "        : -photo-dissociation"

@@ -19,7 +19,7 @@ module mol_transfer
   use dust_ray_tracing, only: init_directions_ray_tracing, alloc_scattering_ray_tracing, dealloc_scattering_ray_tracing, &
        init_dust_source_fct1, init_dust_source_fct2, RT2d_to_RT1d, n_eps, eps_slot, lmol_scatt_active, i_mol_scatt, &
        xI_scatt, I_spec, I_spec_star, J_th, n_phot_envoyes, ibin_mol_scatt, iaz_mol_scatt
-  use dust_transfer, only : compute_stars_map, mc_photon_loop
+  use dust_transfer, only : compute_stars_map, mc_photon_loop, quadtree_pixel, heavy_pixels
   use thermal_emission, only : repartition_energie, allocate_thermal_energy, define_proba_weight_emission, &
        frac_E_stars, frac_E_disk, E_totale, prob_E_cell
   use temperature, only : E_disk, tab_Temp, init_tab_Temp
@@ -554,7 +554,10 @@ subroutine emission_line_map(imol,ibin,iaz)
   real(kind=dp), dimension(3) :: uvw, x_plan_image, x, y_plan_image, center, dx, dy, Icorner
   real(kind=dp), dimension(3,nb_proc) :: pixelcorner
   real(kind=dp) :: taille_pix
-  integer :: i,j, id, npix_x_max, n_iter_min, n_iter_max
+  integer :: i,j, k, id, npix_x_max, n_iter_min, n_iter_max
+  logical, dimension(:,:), allocatable :: lheavy
+  integer, dimension(:), allocatable :: ih, jh
+  real(kind=dp), dimension(:,:), allocatable :: I_heavy
 
   integer, parameter :: n_rad_RT = 100, n_phi_RT = 36  ! OK, also works with n_rad_RT = 1000
   integer, parameter :: n_ray_star = 1000
@@ -682,7 +685,7 @@ subroutine emission_line_map(imol,ibin,iaz)
         do phi_RT=1,n_phi_RT ! from 0 to pi
            phi = cst_phi * (real(phi_RT,kind=dp) -0.5_dp)
 
-           pixelcorner(:,id) = center(:) + r * sin(phi) * x_plan_image + r * cos(phi) * y_plan_image ! This is actually the centre since dx = dy = 0.
+           pixelcorner(:,id) = center(:) + r * sin(phi) * x_plan_image + r * cos(phi) * y_plan_image ! position of the ray
            call intensite_pixel_mol(id,imol,ibin,iaz,n_iter_min,n_iter_max,ri_RT,j,pixelcorner(:,id),taille_pix,dx,dy,u,v,w)
         enddo !j
      enddo !i
@@ -710,22 +713,44 @@ subroutine emission_line_map(imol,ibin,iaz)
         npix_x_max = npix_x
      endif
 
+     ! Sub-pixels (see intensite_pixel_mol): flux criterion as for the continuum images by default,
+     ! geometric refinement only with -no_mol_subpixels (level_max = 0)
+     if (lmol_subpixels) then
+        n_iter_min = 2
+        n_iter_max = 6
+     else
+        n_iter_min = 1
+        n_iter_max = 1
+     endif
+
+     ! Pixels refined geometrically around an inner rim much smaller than a pixel: split into
+     ! sub-pixels computed in parallel. Not with -origin (single ray per pixel)
+     allocate(lheavy(npix_x_max,npix_y))
+     lheavy(:,:) = .false.
+     if (.not.lorigine) then
+        call heavy_pixels(ray_mol,tolerance_mol,imol,n_intensities_mol(imol),n_iter_min-1,n_iter_max-1,npix_x_max, &
+             Icorner,dx,dy,-u,-v,-w,lheavy,ih,jh,I_heavy)
+        do k = 1, size(ih)
+           call store_pixel_mol(imol,ih(k),jh(k),ibin,iaz,taille_pix,I_heavy(:,k),lring=.false.)
+        enddo
+        deallocate(ih, jh, I_heavy)
+     endif
+
      ! Loop over image pixels
      !$omp parallel &
      !$omp default(none) &
      !$omp private(i,j,id) &
      !$omp shared(Icorner,pixelcorner,dx,dy,u,v,w,taille_pix,npix_x_max,npix_y) &
-     !$omp shared(n_iter_min,n_iter_max,imol,ibin,iaz)
+     !$omp shared(n_iter_min,n_iter_max,imol,ibin,iaz,lheavy)
 
      id =1 ! for sequential code
-     n_iter_min = 1 ! 3
-     n_iter_max = 1 ! 6
+     !$ id = omp_get_thread_num() + 1
 
-     !$omp do schedule(dynamic,1)
+     ! collapse: pixels distributed one by one, their cost varies with the refinement
+     !$omp do schedule(dynamic,1) collapse(2)
      do i = 1,npix_x_max
-        !$ id = omp_get_thread_num() + 1
         do j = 1,npix_y
-           !write(*,*) i,j
+           if (lheavy(i,j)) cycle
            ! Bottom-left corner of the pixel
            pixelcorner(:,id) = Icorner(:) + (i-1) * dx(:) + (j-1) * dy(:)
            call intensite_pixel_mol(id,imol,ibin,iaz,n_iter_min,n_iter_max,i,j,pixelcorner(:,id),taille_pix,dx,dy,u,v,w)
@@ -733,6 +758,7 @@ subroutine emission_line_map(imol,ibin,iaz)
      enddo !i
      !$omp end do
      !$omp end parallel
+     deallocate(lheavy)
 
   endif
 
@@ -759,8 +785,11 @@ subroutine intensite_pixel_mol(id,imol,ibin,iaz,n_iter_min,n_iter_max,ipix,jpix,
   ! Computes the intensity of a square pixel with arbitrary size, position and orientation
   ! using a ray-tracing method
   ! (u,v,w) pointe vers l'observateur
-  ! Romberg integration to determine the number of sub-pixels
-  ! necessaire
+  ! Adaptive sub-pixels (quadtree_pixel, shared with the continuum images): refined around inner
+  ! rims smaller than a pixel, and, unless -no_mol_subpixels (n_iter_max = 1), until the channels
+  ! converge (tolerance_mol)
+  ! Single ray at pixelcorner for the circular pixels (RT_line_method = 1, dx = dy = 0) and with
+  ! -origin (the contributions of the cells are accumulated per ray, without the sub-pixel weights)
   ! Unite : W.m-2 : nu.F_nu
   ! C. Pinte
   ! 12/04/07
@@ -770,138 +799,134 @@ subroutine intensite_pixel_mol(id,imol,ibin,iaz,n_iter_min,n_iter_max,ipix,jpix,
   integer, intent(in) :: ipix,jpix,id, imol, n_iter_min, n_iter_max, ibin, iaz
   real(kind=dp), dimension(3), intent(in) :: pixelcorner,dx,dy
   real(kind=dp), intent(in) :: pixelsize,u,v,w
-  real(kind=dp), dimension(:,:), allocatable :: IP, IP_old
-  real(kind=dp), dimension(:), allocatable :: IPc
 
-  integer, parameter :: maxSubPixels = 32
+  real(kind=dp), dimension(:), allocatable :: I_pix
 
-  real(kind=dp) :: x0,y0,z0,u0,v0,w0
-  real(kind=dp), dimension(3) :: sdx, sdy
-  real :: npix2, diff
+  allocate(I_pix(n_intensities_mol(imol)))
 
-  real, parameter :: precision = 1.e-2
-  integer :: i, j, subpixels, iray, ri, zj, phik, icell, iTrans, iter, n_speed_rt, nTrans_raytracing
+  ! Ray tracing: propagating in the opposite direction
+  if (RT_line_method == 1) then
+     ! pixelcorner is the position of the ray on the ring (dx, dy are only used by the star map)
+     call ray_mol(id,imol,pixelcorner,-u,-v,-w,I_pix)
+  else if (lorigine) then
+     call ray_mol(id,imol,pixelcorner + 0.5_dp * (dx + dy),-u,-v,-w,I_pix)
+  else
+     call quadtree_pixel(id,ray_mol,tolerance_mol,imol,pixelcorner,dx,dy,-u,-v,-w,n_iter_min-1,n_iter_max-1,I_pix)
+  endif
 
-  logical :: lintersect, labs
+  if (RT_line_method==1) then ! Implicit summation over pixels: ring ipix, added to spectrum by emission_line_map
+     call store_pixel_mol(imol,ipix,jpix,ibin,iaz,pixelsize,I_pix,lring=.true.)
+  else
+     call store_pixel_mol(imol,ipix,jpix,ibin,iaz,pixelsize,I_pix,lring=.false.)
+  endif
+
+  return
+
+end subroutine intensite_pixel_mol
+
+!***********************************************************
+
+integer function n_intensities_mol(imol)
+  ! Number of intensities per ray of the line maps: channels of each transition, then the
+  ! continuum of each transition
+
+  integer, intent(in) :: imol
+
+  n_intensities_mol = (mol(imol)%n_speed_rt + 1) * mol(imol)%nTrans_raytracing
+
+end function n_intensities_mol
+
+!***********************************************************
+
+subroutine ray_mol(id,imol,pos,u0,v0,w0,I_ray)
+  ! Specific intensities of the ray arriving at pos (outside the grid, on the observer side),
+  ! propagating backwards along (u0,v0,w0): channels of each transition, then the continuum of
+  ! each transition (n_intensities_mol)
+
+  integer, intent(in) :: id, imol
+  real(kind=dp), dimension(3), intent(in) :: pos
+  real(kind=dp), intent(in) :: u0,v0,w0
+  real(kind=dp), dimension(:), intent(out) :: I_ray
 
   integer, dimension(2) :: ispeed
+  real(kind=dp) :: x0,y0,z0
+  integer :: icell, n_speed_rt, nTrans_raytracing, n_line
+  logical :: lintersect
 
   n_speed_rt = mol(imol)%n_speed_rt
   nTrans_raytracing = mol(imol)%nTrans_raytracing
+  n_line = n_speed_rt * nTrans_raytracing
 
-  allocate(IP(n_speed_rt,nTrans_raytracing), IP_old(n_speed_rt,nTrans_raytracing), IPc(nTrans_raytracing))
+  I_ray(:) = 0.0_dp
+  x0 = pos(1) ; y0 = pos(2) ; z0 = pos(3)
+  ! Start at the grid boundary: backward propagation
+  call move_to_grid(id, x0,y0,z0,u0,v0,w0, icell,lintersect)
+  if (lintersect) then ! Intersected the grid, meaning potential flux
+     ispeed(1) = 1 ; ispeed(2) = n_speed_rt
+     call integ_ray_mol(id,imol,icell,x0,y0,z0,u0,v0,w0,1,.false.,ispeed,tab_speed_rt, &
+          nTrans_raytracing, mol(imol)%index_trans_ray_tracing)
+     I_ray(1:n_line) = reshape(I0(:,:,1,id), [n_line])
+     I_ray(n_line+1:) = I0c(:,1,id)
+  endif
+  ! otherwise only the CMB remains (not included)
 
-  ispeed(1) = 1 ; ispeed(2) = n_speed_rt
+end subroutine ray_mol
 
+!***********************************************************
 
-  labs = .false.
+subroutine tolerance_mol(imol,I_mean,tol)
+  ! Tolerance of the sub-pixels of a pixel of mean intensities I_mean (see refine_subpixel):
+  ! precision x peak of the channels of the pixel for each transition (faint channels are not
+  ! refined for nothing), precision x continuum for the continuum
 
-  ! Ray tracing: propagating in the opposite direction
-  u0 = -u ; v0 = -v ; w0 = -w
+  integer, intent(in) :: imol
+  real(kind=dp), dimension(:), intent(in) :: I_mean
+  real(kind=dp), dimension(:), intent(out) :: tol
 
-  IP = 0.0_dp
-  IPc = 0.0_dp
+  real(kind=dp), parameter :: precision = 1.0e-2_dp
+  integer :: i, n_speed_rt, n_line
 
-  ! the number of subpixels in x is 2^(iter-1)
-  subpixels = 1
-  iter = 1
+  n_speed_rt = mol(imol)%n_speed_rt
+  n_line = n_speed_rt * mol(imol)%nTrans_raytracing
 
-  infinie : do ! Infinite loop until the pixel has converged
-     npix2 =  real(subpixels)**2
-     IP_old = IP
-     IP = 0.0_dp
-     IPc = 0.0_dp
+  do i = 1, mol(imol)%nTrans_raytracing
+     tol((i-1)*n_speed_rt+1:i*n_speed_rt) = precision * maxval(abs(I_mean((i-1)*n_speed_rt+1:i*n_speed_rt)))
+  enddo
+  tol(n_line+1:) = precision * abs(I_mean(n_line+1:))
 
-     ! Vectors defining the sub-pixels
-     sdx(:) = dx(:) / real(subpixels,kind=dp)
-     sdy(:) = dy(:) / real(subpixels,kind=dp)
+end subroutine tolerance_mol
 
-     iray = 1
+!***********************************************************
 
-     ! The observer is outside the grid
-     ri = 2*n_rad ; zj=1 ; phik=1
+subroutine store_pixel_mol(imol,ipix,jpix,ibin,iaz,pixelsize,I_pix,lring)
+  ! Stores the mean intensities I_pix of a pixel (ray_mol) in the line maps (or in the ring ipix
+  ! of the spectrum if lring), in nu.F_nu [W.m-2]
 
-     ! Loop over sub-pixels computing the intensity at the centre
-     ! of each sub-pixel
-     do i = 1,subpixels
-        do j = 1,subpixels
-           ! Centre of the sub-pixel
-           x0 = pixelcorner(1) + (i - 0.5_dp) * sdx(1) + (j-0.5_dp) * sdy(1)
-           y0 = pixelcorner(2) + (i - 0.5_dp) * sdx(2) + (j-0.5_dp) * sdy(2)
-           z0 = pixelcorner(3) + (i - 0.5_dp) * sdx(3) + (j-0.5_dp) * sdy(3)
+  integer, intent(in) :: imol, ipix, jpix, ibin, iaz
+  real(kind=dp), intent(in) :: pixelsize
+  real(kind=dp), dimension(:), intent(in) :: I_pix
+  logical, intent(in) :: lring
 
-           ! Start at the grid boundary: backward propagation
-           call move_to_grid(id, x0,y0,z0,u0,v0,w0, icell,lintersect)
+  real(kind=dp), dimension(mol(imol)%n_speed_rt,mol(imol)%nTrans_raytracing) :: IP
+  real(kind=dp), dimension(mol(imol)%nTrans_raytracing) :: IPc
+  real(kind=dp) :: omega
+  integer :: i, n_line, iTrans
 
-           if (lintersect) then ! Intersected the grid, meaning potential flux
-              call integ_ray_mol(id,imol,icell,x0,y0,z0,u0,v0,w0,iray,labs,ispeed,tab_speed_rt, &
-                   nTrans_raytracing, mol(imol)%index_trans_ray_tracing)
-              ! Flux received in the pixel
-              IP(:,:) = IP(:,:) +  I0(:,:,iray,id)
-              IPc(:) = IPc(:) +  I0c(:,iray,id)
-           else
-              ! Only the CMB remains
-              ! TODO : not sure if I want the CMB outside the Disk, ...
-              ! IP(:,:) = IP(:,:) +  Cmb(ispeed,tab_speed)
-           endif
-        enddo !j
-     enddo !i
+  n_line = mol(imol)%n_speed_rt * mol(imol)%nTrans_raytracing
+  IP = reshape(I_pix(1:n_line), shape(IP))
+  IPc = I_pix(n_line+1:)
 
-     IP = IP / npix2
-     IPc = IPc / npix2
-
-     if (iter < n_iter_min) then
-        ! Iterate by default
-        subpixels = subpixels * 2
-     else if (iter >= n_iter_max) then
-        ! Stop to prevent infinite loops
-        ! write(*,*) "Warning : converging pb in ray-tracing"
-        ! write(*,*) " Pixel", ipix, jpix
-        exit infinie
-     else
-        ! Test the difference
-        diff = maxval( abs(IP - IP_old) / (IP + 1e-300_dp) )
-        if (diff > precision ) then
-           ! Not converged
-           subpixels = subpixels * 2
-        else
-           ! Converged
-           exit infinie
-        endif
-     endif ! iter
-
-     iter = iter + 1
-
-     ! TODO : Romberg integration
-!!$     if(any(abs((I - oldintensite_pixel)) > precision * I)) then
-!!$        oldintensite_pixel = I
-!!$        ! Isn't there a better way to use the lower resolution computations ??
-!!$
-!!$        subpixels = subpixels * 2
-!!$        !if(subpixels .gt. 15) write(*,*)"large",index
-!!$     else
-!!$        I = (real(2**(log(real(subpixels))/log(2.d0)))*I - Oldintensite_pixel) &
-!!$             /(real(2**(log(real(subpixels))/log(2.d0)))-1.d0) ! Richardson Extrapolation
-!!$        ! Ok but only uses the last 2 calculations: there must be a better way !!!
-!!$
-!!$     endif
-  enddo infinie
-
-  ! Take into account the pixel surface (in sr)
-  IP = IP * (pixelsize / (distance*pc_to_AU) )**2
-  IPc = IPc * (pixelsize / (distance*pc_to_AU) )**2
-
-  ! and multiply by the frequency to get nu.F_nu
-  ! Warning IP, IPc are smaller array (dimension mol(imol)%nTrans_raytracing)
+  ! Take into account the pixel surface (in sr) and multiply by the frequency to get nu.F_nu
+  omega = (pixelsize / (distance*pc_to_AU) )**2
   do i=1,mol(imol)%nTrans_raytracing
      iTrans = mol(imol)%index_trans_ray_tracing(i)
-     IP(:,i) = IP(:,i) * transfreq(iTrans)
-     IPc(i) = IPc(i) * transfreq(iTrans)
+     IP(:,i) = IP(:,i) * omega * transfreq(iTrans)
+     IPc(i) = IPc(i) * omega * transfreq(iTrans)
   enddo
   ! Units tested OK for CMB
   ! unconvolved line profile tested ok with torus
 
-  if (RT_line_method==1) then ! Implicit summation over pixels: ring ipix, added to spectrum by emission_line_map
+  if (lring) then
      spectrum_ring(:,:,ipix) = spectrum_ring(:,:,ipix) + IP(:,:)
      continu_ring(:,ipix) = continu_ring(:,ipix) + IPc(:)
   else
@@ -909,9 +934,7 @@ subroutine intensite_pixel_mol(id,imol,ibin,iaz,n_iter_min,n_iter_max,ipix,jpix,
      continu(ipix,jpix,:,ibin,iaz) = IPc(:)
   endif
 
-  return
-
-end subroutine intensite_pixel_mol
+end subroutine store_pixel_mol
 
 !***********************************************************
 

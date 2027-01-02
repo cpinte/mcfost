@@ -46,6 +46,24 @@ module dust_transfer
   integer, parameter, private :: levels_geo_max = 12   ! sub-pixels down to pixel / 4096
   integer, parameter, private :: levels_split = 3      ! heavy pixels split into 4**3 parallel work items
 
+  ! Adaptive sub-pixels, common to the dust and line images (see quadtree_pixel)
+  abstract interface
+     subroutine ray_function(id,ictx,pos,u0,v0,w0,I)
+       import :: dp
+       integer, intent(in) :: id, ictx
+       real(kind=dp), dimension(3), intent(in) :: pos
+       real(kind=dp), intent(in) :: u0,v0,w0
+       real(kind=dp), dimension(:), intent(out) :: I
+     end subroutine ray_function
+
+     subroutine tolerance_function(ictx,I_mean,tol)
+       import :: dp
+       integer, intent(in) :: ictx
+       real(kind=dp), dimension(:), intent(in) :: I_mean
+       real(kind=dp), dimension(:), intent(out) :: tol
+     end subroutine tolerance_function
+  end interface
+
   contains
 
 subroutine init_dust_transfer()
@@ -1933,7 +1951,7 @@ subroutine dust_map(lambda,ibin,iaz)
   real(kind=dp), dimension(3,nb_proc) :: pixelcorner
 
   real(kind=dp) :: taille_pix, l, x0, y0, z0
-  integer :: i,j, id, npix_x_max, n_iter_max, n_iter_min, ri_RT, phi_RT, ech_method
+  integer :: i,j, k, id, npix_x_max, n_iter_max, n_iter_min, ri_RT, phi_RT, ech_method
 
 
   integer, parameter :: n_rad_RT = 128, n_phi_RT = 30  ! OK, it works with n_rad_RT = 1000
@@ -1941,6 +1959,8 @@ subroutine dust_map(lambda,ibin,iaz)
   real(kind=dp) :: rmin_RT, rmax_RT, fact_r, r, phi, fact_A, cst_phi
   logical :: lresolved
   logical, dimension(:,:), allocatable :: lheavy
+  integer, dimension(:), allocatable :: ih, jh
+  real(kind=dp), dimension(:,:), allocatable :: I_heavy
 
   ! Viewing direction for ray-tracing
   u = tab_u_RT(ibin,iaz) ;  v = tab_v_RT(ibin,iaz) ;  w = tab_w_RT(ibin) ;
@@ -2070,7 +2090,19 @@ subroutine dust_map(lambda,ibin,iaz)
      ! Pixels refined geometrically around the stars (inner rims): up to ~1e4 rays each, split
      ! into sub-pixels computed in parallel
      allocate(lheavy(npix_x_max,npix_y))
-     call heavy_pixels_dust(ibin,iaz,lambda,n_iter_min,n_iter_max,npix_x_max,Icorner,dx,dy,taille_pix,u,v,w,lheavy)
+     call heavy_pixels(ray_dust,tolerance_dust,lambda,N_type_flux,n_iter_min-1,n_iter_max-1,npix_x_max,Icorner,dx,dy, &
+          -u,-v,-w,lheavy,ih,jh,I_heavy)
+     ! stored in the slot of the first thread (the image is the sum over the threads), times the
+     ! pixel solid angle (as in intensite_pixel_dust)
+     do k = 1, size(ih)
+        if (lsed) then
+           Stokes_ray_tracing(lambda,ih(k),jh(k),ibin,iaz,:,1) = Stokes_ray_tracing(lambda,ih(k),jh(k),ibin,iaz,:,1) &
+                + I_heavy(:,k) * (taille_pix / (distance*pc_to_AU) )**2
+        else
+           Stokes_ray_tracing(lambda,ih(k),jh(k),ibin,iaz,:,1) = I_heavy(:,k) * (taille_pix / (distance*pc_to_AU) )**2
+        endif
+     enddo
+     deallocate(ih, jh, I_heavy)
 
      ! Loop over image pixels
      !$omp parallel &
@@ -2427,18 +2459,7 @@ subroutine intensite_pixel_dust(id,ibin,iaz,n_iter_min,n_iter_max,lambda,ipix,jp
   ! Intensity of a square pixel of arbitrary size, position and orientation, by ray tracing
   ! (u,v,w) points towards the observer
   ! Unit: W.m-2: nu.F_nu
-  !
-  ! Adaptive quadtree sampling: each sub-pixel is split into 4 independently
-  !  - when it is larger than f_geo * max(d_proj, Rmin), d_proj being the distance of the sub-pixel to
-  !    the grid centre projected on the sky: a ray passing at d_proj from the centre meets no dust
-  !    closer to it than d_proj, and the structures of the disc (scale height, inner rim) scale with
-  !    the distance to the centre. This resolves small inner rims in large pixels, which a flux
-  !    criterion alone can miss entirely (up to levels_geo_max). Cylindrical and spherical grids only
-  !  - or when the mean of its 4 children differs from its central ray by more than
-  !    precision x pixel intensity x 2^level, from level n_iter_min-1 to n_iter_max-1. A
-  !    sub-pixel covers 4^-level of the pixel and an edge crosses ~2^level of them: the error on
-  !    the pixel stays within precision, as with the previous uniform 2^k x 2^k refinement, but
-  !    only the sub-pixels that are not converged are refined
+  ! Adaptive sub-pixels, see quadtree_pixel; tolerance on the total intensity (tolerance_dust)
   ! n_iter_max = 1: single ray at pixelcorner (log-polar sampling of the SED, dx = dy = 0)
 
   implicit none
@@ -2447,20 +2468,14 @@ subroutine intensite_pixel_dust(id,ibin,iaz,n_iter_min,n_iter_max,lambda,ipix,jp
   real(kind=dp), dimension(3), intent(in) :: pixelcorner,dx,dy
   real(kind=dp), intent(in) :: pixelsize,u,v,w
 
-  real(kind=dp), dimension(N_type_flux) :: Stokes, Stokes_c
-  real(kind=dp) :: u0,v0,w0, side
-  real(kind=dp), dimension(3) :: center
+  real(kind=dp), dimension(N_type_flux) :: Stokes
 
   ! Ray tracing: propagating in the other direction
-  u0 = -u ; v0 = -v ; w0 = -w
-
   if (n_iter_max <= 1) then
-     Stokes = ray_intensity(id,lambda,pixelcorner,u0,v0,w0)
+     call ray_dust(id,lambda,pixelcorner,-u,-v,-w,Stokes)
   else
-     center(:) = pixelcorner(:) + 0.5_dp * (dx(:) + dy(:))
-     side = sqrt(sum(dx(:)**2))
-     Stokes_c = ray_intensity(id,lambda,center,u0,v0,w0)
-     call refine_subpixel(id,lambda,center,dx,dy,side,u0,v0,w0,0,n_iter_min-1,n_iter_max-1,-1.0_dp,Stokes_c,Stokes)
+     call quadtree_pixel(id,ray_dust,tolerance_dust,lambda,pixelcorner,dx,dy,-u,-v,-w, &
+          n_iter_min-1,n_iter_max-1,Stokes)
   endif
 
   ! Take pixel surface into account (in sr)
@@ -2479,48 +2494,191 @@ end subroutine intensite_pixel_dust
 
 !***********************************************************
 
-subroutine heavy_pixels_dust(ibin,iaz,lambda,n_iter_min,n_iter_max,npix_x_max,Icorner,dx,dy,pixelsize,u,v,w,lheavy)
-  ! Pixels of the image (method 2) refined geometrically down to at least levels_split (pixels
-  ! around an inner rim much smaller than a pixel, see geometric_refinement): a few pixels with
-  ! up to ~1e4 rays each, which would
-  ! leave the other threads idle in the pixel loop. Each is split into 4**levels_split sub-pixels,
-  ! refined independently (refine_subpixel) in a parallel loop. lheavy flags these pixels for the
-  ! pixel loop, which skips them.
-  ! Same result as intensite_pixel_dust, except that the flux criterion is not tested above
+subroutine ray_dust(id,lambda,pos,u0,v0,w0,Stokes)
+  ! Specific intensity (all Stokes parameters and contributions) of the ray arriving at pos
+  ! (outside the grid, on the observer side), propagating backwards along (u0,v0,w0)
+
+  integer, intent(in) :: id, lambda
+  real(kind=dp), dimension(3), intent(in) :: pos
+  real(kind=dp), intent(in) :: u0,v0,w0
+  real(kind=dp), dimension(:), intent(out) :: Stokes
+
+  real(kind=dp) :: x0,y0,z0
+  integer :: icell
+  logical :: lintersect
+
+  Stokes(:) = 0.0_dp
+  x0 = pos(1) ; y0 = pos(2) ; z0 = pos(3)
+  call move_to_grid(id, x0,y0,z0,u0,v0,w0, icell,lintersect)
+  if (lintersect) Stokes(:) = integ_ray_dust(lambda,icell,x0,y0,z0,u0,v0,w0)
+
+end subroutine ray_dust
+
+!***********************************************************
+
+subroutine tolerance_dust(lambda,Stokes_mean,tol)
+  ! Tolerance of the sub-pixels of a pixel of mean intensity Stokes_mean (see refine_subpixel):
+  ! precision x total intensity, the other Stokes parameters and contributions are not tested
+
+  integer, intent(in) :: lambda
+  real(kind=dp), dimension(:), intent(in) :: Stokes_mean
+  real(kind=dp), dimension(:), intent(out) :: tol
+
+  tol(:) = huge(1.0_dp)
+  tol(1) = subpixel_precision * abs(Stokes_mean(1))
+
+end subroutine tolerance_dust
+
+!***********************************************************
+
+subroutine quadtree_pixel(id,ray,tolerance,ictx,pixelcorner,dx,dy,u0,v0,w0,level_min,level_max,I_pix)
+  ! Mean intensity of a square pixel (corner pixelcorner, edge vectors dx, dy), adaptive quadtree
+  ! sampling, rays propagating backwards along (u0,v0,w0). Common to the dust and line images:
+  ! ray(id,ictx,pos,u0,v0,w0,I) gives the intensities (any number) of a ray, tolerance(ictx,
+  ! I_mean,tol) the tolerance on each of them for a pixel of mean intensities I_mean, ictx being
+  ! passed to both (wavelength or molecule index).
+  ! Each sub-pixel is split into 4 independently
+  !  - when it is larger than f_geo * max(d_proj, Rmin), d_proj being the distance of the sub-pixel to
+  !    the grid centre projected on the sky: a ray passing at d_proj from the centre meets no dust
+  !    closer to it than d_proj, and the structures of the disc (scale height, inner rim) scale with
+  !    the distance to the centre. This resolves small inner rims in large pixels, which a flux
+  !    criterion alone can miss entirely (up to levels_geo_max). Cylindrical and spherical grids only
+  !  - or when the mean of its 4 children differs from its central ray by more than the tolerance
+  !    of the pixel x 2^level, from level level_min to level_max. A sub-pixel covers 4^-level of the
+  !    pixel and an edge crosses ~2^level of them: the error on the pixel stays within the
+  !    tolerance, as with a uniform 2^k x 2^k refinement, but only the sub-pixels that are not
+  !    converged are refined. level_max = 0: geometric criterion only
+
+  integer, intent(in) :: id, ictx, level_min, level_max
+  procedure(ray_function) :: ray
+  procedure(tolerance_function) :: tolerance
+  real(kind=dp), dimension(3), intent(in) :: pixelcorner, dx, dy
+  real(kind=dp), intent(in) :: u0,v0,w0
+  real(kind=dp), dimension(:), intent(out) :: I_pix
+
+  real(kind=dp), dimension(size(I_pix)) :: I_c, tol
+  real(kind=dp), dimension(3) :: center
+
+  center(:) = pixelcorner(:) + 0.5_dp * (dx(:) + dy(:))
+  call ray(id,ictx,center,u0,v0,w0,I_c)
+  tol(:) = -1.0_dp ! set from the 4 children of the pixel
+  call refine_subpixel(id,ray,tolerance,ictx,center,dx,dy,sqrt(sum(dx(:)**2)),u0,v0,w0,0,level_min,level_max, &
+       tol,I_c,I_pix)
+
+end subroutine quadtree_pixel
+
+!***********************************************************
+
+recursive subroutine refine_subpixel(id,ray,tolerance,ictx,center,sdx,sdy,side,u0,v0,w0,level,level_min,level_max, &
+     tol_in,I_c,I_sub)
+  ! Mean intensities of the sub-pixel of centre center, edge vectors sdx, sdy (length side) at
+  ! depth level of the quadtree, given the intensities I_c of its central ray (see quadtree_pixel).
+  ! tol_in: tolerances on the intensities of the sub-pixel, tolerance of the whole pixel x 2^level
+  ! (the error of the pixel stays within the tolerance, and dark sub-pixels of a bright pixel are
+  ! not refined for nothing); < 0 for the pixel itself (level 0): set from the mean of its 4
+  ! children
+
+  integer, intent(in) :: id, ictx, level, level_min, level_max
+  procedure(ray_function) :: ray
+  procedure(tolerance_function) :: tolerance
+  real(kind=dp), dimension(3), intent(in) :: center, sdx, sdy
+  real(kind=dp), intent(in) :: side, u0,v0,w0
+  real(kind=dp), dimension(:), intent(in) :: tol_in, I_c
+  real(kind=dp), dimension(:), intent(out) :: I_sub
+
+  real(kind=dp), dimension(:,:), allocatable :: I_child
+  real(kind=dp), dimension(:), allocatable :: I_mean, I_tmp, tol
+  real(kind=dp), dimension(3,4) :: child_center
+  integer :: k, n
+  logical :: lgeo
+
+  lgeo = geometric_refinement(center,side,u0,v0,w0,level)
+
+  if ((.not.lgeo) .and. (level >= level_max)) then
+     I_sub(:) = I_c(:)
+     return
+  endif
+
+  ! Children: centres of the 4 quarters (allocatable: line images can have many intensities)
+  n = size(I_c)
+  allocate(I_child(n,4), I_mean(n), I_tmp(n), tol(n))
+  do k=1,4
+     child_center(:,k) = center(:) + (merge(-0.25_dp, 0.25_dp, k <= 2)) * sdx(:) &
+          + (merge(-0.25_dp, 0.25_dp, mod(k,2) == 1)) * sdy(:)
+     call ray(id,ictx,child_center(:,k),u0,v0,w0,I_child(:,k))
+  enddo
+  I_mean(:) = 0.25_dp * sum(I_child, dim=2)
+  if (tol_in(1) < 0.0_dp) then
+     call tolerance(ictx,I_mean,tol)
+  else
+     tol(:) = tol_in(:)
+  endif
+
+  if ((.not.lgeo) .and. (level+1 >= level_min)) then
+     if (all(abs(I_mean(:) - I_c(:)) <= tol(:))) then
+        I_sub(:) = I_mean(:) ! converged: mean of the 4 children
+        return
+     endif
+  endif
+
+  ! Recursion into each quarter, with its central ray already computed
+  I_sub(:) = 0.0_dp
+  do k=1,4
+     call refine_subpixel(id,ray,tolerance,ictx,child_center(:,k),0.5_dp*sdx,0.5_dp*sdy,0.5_dp*side,u0,v0,w0, &
+          level+1,level_min,level_max,2.0_dp*tol,I_child(:,k),I_tmp)
+     I_sub(:) = I_sub(:) + 0.25_dp * I_tmp(:)
+  enddo
+
+end subroutine refine_subpixel
+
+!***********************************************************
+
+subroutine heavy_pixels(ray,tolerance,ictx,n,level_min,level_max,npix_x_max,Icorner,dx,dy,u0,v0,w0, &
+     lheavy,ih,jh,I_heavy)
+  ! Pixels of an image (square pixels, see quadtree_pixel) refined geometrically down to at least
+  ! levels_split (pixels around an inner rim much smaller than a pixel, see geometric_refinement):
+  ! a few pixels with up to ~1e4 rays each, which would leave the other threads idle in the pixel
+  ! loop. Each is split into 4**levels_split sub-pixels, refined independently (refine_subpixel)
+  ! in a parallel loop. lheavy flags these pixels for the pixel loop, which skips them; ih, jh
+  ! are their indices and I_heavy(n,:) their mean intensities (n per ray).
+  ! Same result as quadtree_pixel, except that the flux criterion is not tested above
   ! levels_split in these pixels (refined at least down to levels_split)
 
-  integer, intent(in) :: ibin, iaz, lambda, n_iter_min, n_iter_max, npix_x_max
+  procedure(ray_function) :: ray
+  procedure(tolerance_function) :: tolerance
+  integer, intent(in) :: ictx, n, level_min, level_max, npix_x_max
   real(kind=dp), dimension(3), intent(in) :: Icorner, dx, dy
-  real(kind=dp), intent(in) :: pixelsize, u, v, w
+  real(kind=dp), intent(in) :: u0, v0, w0
   logical, dimension(npix_x_max,npix_y), intent(out) :: lheavy
+  integer, dimension(:), allocatable, intent(out) :: ih, jh
+  real(kind=dp), dimension(:,:), allocatable, intent(out) :: I_heavy
 
-  integer, dimension(:), allocatable :: ih, jh
-  real(kind=dp), dimension(:,:), allocatable :: Stokes_item
-  real(kind=dp), dimension(:), allocatable :: tol_pix
-  real(kind=dp), dimension(N_type_flux) :: Stokes_c, Stokes_mean
+  real(kind=dp), dimension(:,:), allocatable :: I_item, tol_pix
+  real(kind=dp), dimension(n) :: I_c, I_mean, I_ray
   real(kind=dp), dimension(3) :: center, sdx, sdy, pos
-  real(kind=dp) :: u0, v0, w0, side
+  real(kind=dp) :: side
   integer :: i, j, n_heavy, n_sub, n_side, ih_item, it, a, b, k, id, alloc_status
 
-  u0 = -u ; v0 = -v ; w0 = -w
   side = sqrt(sum(dx(:)**2))
 
   ! Heavy pixels: geometric refinement needed at least down to levels_split, i.e. for sub-pixels of
   ! level levels_split-1 at the nearest point of the pixel to the centre. Pixels needing fewer
   ! levels (e.g. around a cavity resolved by a few pixels) stay in the pixel loop
   lheavy(:,:) = .false.
-  if (lVoronoi) return
-  do i = 1, npix_x_max
-     do j = 1, npix_y
-        center(:) = Icorner(:) + (i-0.5_dp) * dx(:) + (j-0.5_dp) * dy(:)
-        lheavy(i,j) = geometric_criterion(projected_distance(center,side,u0,v0,w0), side / 2**(levels_split-1))
+  n_heavy = 0
+  if (.not.lVoronoi) then
+     do i = 1, npix_x_max
+        do j = 1, npix_y
+           center(:) = Icorner(:) + (i-0.5_dp) * dx(:) + (j-0.5_dp) * dy(:)
+           lheavy(i,j) = geometric_criterion(projected_distance(center,side,u0,v0,w0), side / 2**(levels_split-1))
+        enddo
      enddo
-  enddo
-  n_heavy = count(lheavy)
-  if (n_heavy == 0) return
+     n_heavy = count(lheavy)
+  endif
 
-  allocate(ih(n_heavy), jh(n_heavy), tol_pix(n_heavy), stat=alloc_status)
-  if (alloc_status > 0) call error('Allocation error heavy_pixels_dust')
+  allocate(ih(n_heavy), jh(n_heavy), I_heavy(n,n_heavy), tol_pix(n,n_heavy), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error heavy_pixels')
+  if (n_heavy == 0) return
   k = 0
   do i = 1, npix_x_max
      do j = 1, npix_y
@@ -2533,27 +2691,33 @@ subroutine heavy_pixels_dust(ibin,iaz,lambda,n_iter_min,n_iter_max,npix_x_max,Ic
   n_side = 2**levels_split
   n_sub = n_side**2
   sdx(:) = dx(:) / n_side ; sdy(:) = dy(:) / n_side
-  allocate(Stokes_item(N_type_flux, n_heavy*n_sub), stat=alloc_status)
-  if (alloc_status > 0) call error('Allocation error heavy_pixels_dust')
+  allocate(I_item(n, n_heavy*n_sub), stat=alloc_status)
+  if (alloc_status > 0) call error('Allocation error heavy_pixels')
 
   !$omp parallel default(none) &
-  !$omp shared(n_heavy,n_sub,n_side,ih,jh,tol_pix,Stokes_item,Icorner,dx,dy,sdx,sdy,side,u0,v0,w0) &
-  !$omp shared(lambda,n_iter_min,n_iter_max) &
-  !$omp private(it,ih_item,a,b,k,center,pos,Stokes_c,Stokes_mean,id)
+  !$omp shared(n_heavy,n_sub,n_side,ih,jh,tol_pix,I_item,Icorner,dx,dy,sdx,sdy,side,u0,v0,w0) &
+  !$omp shared(ictx,level_min,level_max) &
+  !$omp private(it,ih_item,a,b,k,center,pos,I_c,I_mean,I_ray,id)
   id = 1
   !$ id = omp_get_thread_num() + 1
 
   ! Tolerance of each pixel, from the mean of the rays at the centres of its 4 quarters (as in
-  ! refine_subpixel at the pixel level)
+  ! refine_subpixel at the pixel level), only if the flux criterion is tested below levels_split
   !$omp do schedule(dynamic,1)
   do ih_item = 1, n_heavy
-     center(:) = Icorner(:) + (ih(ih_item)-0.5_dp) * dx(:) + (jh(ih_item)-0.5_dp) * dy(:)
-     Stokes_mean(:) = 0.0_dp
-     do k = 1, 4
-        pos(:) = center(:) + (merge(-0.25_dp, 0.25_dp, k <= 2)) * dx(:) + (merge(-0.25_dp, 0.25_dp, mod(k,2) == 1)) * dy(:)
-        Stokes_mean(:) = Stokes_mean(:) + 0.25_dp * ray_intensity(id,lambda,pos,u0,v0,w0)
-     enddo
-     tol_pix(ih_item) = subpixel_precision * abs(Stokes_mean(1))
+     if (level_max > levels_split) then
+        center(:) = Icorner(:) + (ih(ih_item)-0.5_dp) * dx(:) + (jh(ih_item)-0.5_dp) * dy(:)
+        I_mean(:) = 0.0_dp
+        do k = 1, 4
+           pos(:) = center(:) + (merge(-0.25_dp, 0.25_dp, k <= 2)) * dx(:) + (merge(-0.25_dp, 0.25_dp, mod(k,2) == 1)) * dy(:)
+           call ray(id,ictx,pos,u0,v0,w0,I_ray)
+           I_mean(:) = I_mean(:) + 0.25_dp * I_ray(:)
+        enddo
+        call tolerance(ictx,I_mean,tol_pix(:,ih_item))
+        tol_pix(:,ih_item) = tol_pix(:,ih_item) * 2**levels_split
+     else
+        tol_pix(:,ih_item) = huge(1.0_dp)
+     endif
   enddo
   !$omp end do
 
@@ -2564,108 +2728,21 @@ subroutine heavy_pixels_dust(ibin,iaz,lambda,n_iter_min,n_iter_max,npix_x_max,Ic
      a = k / n_side ; b = mod(k, n_side)
      center(:) = Icorner(:) + (ih(ih_item)-1) * dx(:) + (jh(ih_item)-1) * dy(:) &
           + (a+0.5_dp) * sdx(:) + (b+0.5_dp) * sdy(:)
-     Stokes_c(:) = ray_intensity(id,lambda,center,u0,v0,w0)
-     call refine_subpixel(id,lambda,center,sdx,sdy,side/n_side,u0,v0,w0,levels_split,n_iter_min-1,n_iter_max-1, &
-          tol_pix(ih_item) * 2**levels_split,Stokes_c,Stokes_item(:,it))
+     call ray(id,ictx,center,u0,v0,w0,I_c)
+     call refine_subpixel(id,ray,tolerance,ictx,center,sdx,sdy,side/n_side,u0,v0,w0,levels_split,level_min,level_max, &
+          tol_pix(:,ih_item),I_c,I_item(:,it))
   enddo
   !$omp end do
   !$omp end parallel
 
-  ! Mean over the sub-pixels, times the pixel solid angle (as in intensite_pixel_dust)
+  ! Mean over the sub-pixels
   do ih_item = 1, n_heavy
-     Stokes_mean(:) = sum(Stokes_item(:,(ih_item-1)*n_sub+1:ih_item*n_sub), dim=2) / n_sub
-     Stokes_mean(:) = Stokes_mean(:) * (pixelsize / (distance*pc_to_AU) )**2
-     if (lsed) then
-        Stokes_ray_tracing(lambda,ih(ih_item),jh(ih_item),ibin,iaz,:,1) = &
-             Stokes_ray_tracing(lambda,ih(ih_item),jh(ih_item),ibin,iaz,:,1) + Stokes_mean(:)
-     else
-        Stokes_ray_tracing(lambda,ih(ih_item),jh(ih_item),ibin,iaz,:,1) = Stokes_mean(:)
-     endif
+     I_heavy(:,ih_item) = sum(I_item(:,(ih_item-1)*n_sub+1:ih_item*n_sub), dim=2) / n_sub
   enddo
 
-  deallocate(ih, jh, tol_pix, Stokes_item)
+  deallocate(I_item, tol_pix)
 
-end subroutine heavy_pixels_dust
-
-!***********************************************************
-
-function ray_intensity(id,lambda,pos,u0,v0,w0) result(Stokes)
-  ! Specific intensity (all Stokes parameters and contributions) of the ray arriving at pos
-  ! (outside the grid, on the observer side), propagating backwards along (u0,v0,w0)
-
-  integer, intent(in) :: id, lambda
-  real(kind=dp), dimension(3), intent(in) :: pos
-  real(kind=dp), intent(in) :: u0,v0,w0
-  real(kind=dp), dimension(N_type_flux) :: Stokes
-
-  real(kind=dp) :: x0,y0,z0
-  integer :: icell
-  logical :: lintersect
-
-  Stokes(:) = 0.0_dp
-  x0 = pos(1) ; y0 = pos(2) ; z0 = pos(3)
-  call move_to_grid(id, x0,y0,z0,u0,v0,w0, icell,lintersect)
-  if (lintersect) Stokes(:) = integ_ray_dust(lambda,icell,x0,y0,z0,u0,v0,w0)
-
-end function ray_intensity
-
-!***********************************************************
-
-recursive subroutine refine_subpixel(id,lambda,center,sdx,sdy,side,u0,v0,w0,level,level_min,level_max, &
-     tol_in,Stokes_c,Stokes)
-  ! Mean intensity of the sub-pixel of centre center, edge vectors sdx, sdy (length side) at
-  ! depth level of the quadtree, given the intensity Stokes_c of its central ray.
-  ! tol_in: tolerance on the intensity of the sub-pixel, precision x intensity of the whole pixel
-  ! x 2^level (the error of the pixel stays within precision, and dark sub-pixels of a bright
-  ! pixel are not refined for nothing); < 0 for the pixel itself (level 0): set from the mean of
-  ! its 4 children
-
-  integer, intent(in) :: id, lambda, level, level_min, level_max
-  real(kind=dp), dimension(3), intent(in) :: center, sdx, sdy
-  real(kind=dp), intent(in) :: side, u0,v0,w0, tol_in
-  real(kind=dp), dimension(N_type_flux), intent(in) :: Stokes_c
-  real(kind=dp), dimension(N_type_flux), intent(out) :: Stokes
-
-  real(kind=dp), dimension(N_type_flux,4) :: Stokes_child
-  real(kind=dp), dimension(N_type_flux) :: Stokes_mean, Stokes_sub
-  real(kind=dp), dimension(3,4) :: child_center
-  real(kind=dp) :: tol
-  integer :: k
-  logical :: lgeo
-
-  lgeo = geometric_refinement(center,side,u0,v0,w0,level)
-
-  if ((.not.lgeo) .and. (level >= level_max)) then
-     Stokes(:) = Stokes_c(:)
-     return
-  endif
-
-  ! Children: centres of the 4 quarters
-  do k=1,4
-     child_center(:,k) = center(:) + (merge(-0.25_dp, 0.25_dp, k <= 2)) * sdx(:) &
-          + (merge(-0.25_dp, 0.25_dp, mod(k,2) == 1)) * sdy(:)
-     Stokes_child(:,k) = ray_intensity(id,lambda,child_center(:,k),u0,v0,w0)
-  enddo
-  Stokes_mean(:) = 0.25_dp * sum(Stokes_child, dim=2)
-  tol = tol_in
-  if (tol < 0.0_dp) tol = subpixel_precision * abs(Stokes_mean(1))
-
-  if (.not.lgeo) then
-     if ((level+1 >= level_min) .and. (abs(Stokes_mean(1) - Stokes_c(1)) <= tol)) then
-        Stokes(:) = Stokes_mean(:) ! converged: mean of the 4 children
-        return
-     endif
-  endif
-
-  ! Recursion into each quarter, with its central ray already computed
-  Stokes(:) = 0.0_dp
-  do k=1,4
-     call refine_subpixel(id,lambda,child_center(:,k),0.5_dp*sdx,0.5_dp*sdy,0.5_dp*side,u0,v0,w0, &
-          level+1,level_min,level_max,2.0_dp*tol,Stokes_child(:,k),Stokes_sub)
-     Stokes(:) = Stokes(:) + 0.25_dp * Stokes_sub(:)
-  enddo
-
-end subroutine refine_subpixel
+end subroutine heavy_pixels
 
 !***********************************************************
 
