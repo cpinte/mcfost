@@ -2079,10 +2079,11 @@ subroutine dust_map(lambda,ibin,iaz)
      !$omp shared(Icorner,lambda,pixelcorner,dx,dy,u,v,w,taille_pix,npix_x_max,npix_y,n_iter_min,n_iter_max,ibin,iaz,lheavy)
      id =1 ! For sequential code
 
-     !$omp do schedule(dynamic,1)
+     ! collapse: pixels distributed one by one, their cost varies by orders of magnitude
+     !$omp do schedule(dynamic,1) collapse(2)
      do i = 1, npix_x_max ! We only compute half the map if it is symmetric
-        !$ id = omp_get_thread_num() + 1
         do j = 1,npix_y
+           !$ id = omp_get_thread_num() + 1
            if (lheavy(i,j)) cycle
            ! Bottom-left corner of the pixel
            pixelcorner(:,id) = Icorner(:) + (i-1) * dx(:) + (j-1) * dy(:)
@@ -2432,9 +2433,11 @@ subroutine intensite_pixel_dust(id,ibin,iaz,n_iter_min,n_iter_max,lambda,ipix,jp
   !    closer to it than d_proj, and the structures of the disc (scale height, inner rim) scale with
   !    the distance to the centre. This resolves small inner rims in large pixels, which a flux
   !    criterion alone can miss entirely (up to levels_geo_max). Cylindrical and spherical grids only
-  !  - or when the mean of its 4 children differs from its central ray by more than precision
-  !    (relative), from level n_iter_min-1 to n_iter_max-1 (as the previous uniform 2^k x 2^k
-  !    refinement, but only in the sub-pixels that are not converged)
+  !  - or when the mean of its 4 children differs from its central ray by more than
+  !    precision x pixel intensity x 2^level, from level n_iter_min-1 to n_iter_max-1. A
+  !    sub-pixel covers 4^-level of the pixel and an edge crosses ~2^level of them: the error on
+  !    the pixel stays within precision, as with the previous uniform 2^k x 2^k refinement, but
+  !    only the sub-pixels that are not converged are refined
   ! n_iter_max = 1: single ray at pixelcorner (log-polar sampling of the SED, dx = dy = 0)
 
   implicit none
@@ -2562,7 +2565,7 @@ subroutine heavy_pixels_dust(ibin,iaz,lambda,n_iter_min,n_iter_max,npix_x_max,Ic
           + (a+0.5_dp) * sdx(:) + (b+0.5_dp) * sdy(:)
      Stokes_c(:) = ray_intensity(id,lambda,center,u0,v0,w0)
      call refine_subpixel(id,lambda,center,sdx,sdy,side/n_side,u0,v0,w0,levels_split,n_iter_min-1,n_iter_max-1, &
-          tol_pix(ih_item),Stokes_c,Stokes_item(:,it))
+          tol_pix(ih_item) * 2**levels_split,Stokes_c,Stokes_item(:,it))
   enddo
   !$omp end do
   !$omp end parallel
@@ -2612,8 +2615,9 @@ recursive subroutine refine_subpixel(id,lambda,center,sdx,sdy,side,u0,v0,w0,leve
   ! Mean intensity of the sub-pixel of centre center, edge vectors sdx, sdy (length side) at
   ! depth level of the quadtree, given the intensity Stokes_c of its central ray.
   ! tol_in: tolerance on the intensity of the sub-pixel, precision x intensity of the whole pixel
-  ! (the error of the pixel stays within precision, and dark sub-pixels of a bright pixel are not
-  ! refined for nothing); < 0 for the pixel itself (level 0): set from the mean of its 4 children
+  ! x 2^level (the error of the pixel stays within precision, and dark sub-pixels of a bright
+  ! pixel are not refined for nothing); < 0 for the pixel itself (level 0): set from the mean of
+  ! its 4 children
 
   integer, intent(in) :: id, lambda, level, level_min, level_max
   real(kind=dp), dimension(3), intent(in) :: center, sdx, sdy
@@ -2656,7 +2660,7 @@ recursive subroutine refine_subpixel(id,lambda,center,sdx,sdy,side,u0,v0,w0,leve
   Stokes(:) = 0.0_dp
   do k=1,4
      call refine_subpixel(id,lambda,child_center(:,k),0.5_dp*sdx,0.5_dp*sdy,0.5_dp*side,u0,v0,w0, &
-          level+1,level_min,level_max,tol,Stokes_child(:,k),Stokes_sub)
+          level+1,level_min,level_max,2.0_dp*tol,Stokes_child(:,k),Stokes_sub)
      Stokes(:) = Stokes(:) + 0.25_dp * Stokes_sub(:)
   enddo
 
