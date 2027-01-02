@@ -410,6 +410,43 @@ def test_mol_spectrum_circular_pixels():
     assert np.all(abs(s1 - ref).max(axis=-1) < 0.03 * ref.max(axis=-1)), "spectrum differs from the map"
 
 
+def test_mol_map_zoom():
+    # Line maps with the same pixel size: 100x100 map, 50x50 map with -zoom 2 and 100x60 map.
+    # The zoomed and rectangular maps are the central parts of the full map (same rays, no
+    # Monte Carlo dust-scattered continuum): identical, except the 4 star pixels (stellar flux
+    # from random rays: ~2e-5 of the channel peak).
+    # The corner of the line maps ignored the zoom and the grid shape: the disc was off-centre
+    # (by a quarter of the map with -zoom 2) while the star was centred.
+    if not compute_models:
+        pytest.skip("Only run when computing models")
+    root_dir = "ref3.0_mol_zoom"
+    clean_results(root_dir)
+    os.makedirs(root_dir, exist_ok=True)
+    maps = {}
+    for name, grid, opt in [("full", "100 100", ""), ("zoom", "50 50", " -zoom 2"), ("rect", "100 60", "")]:
+        para = root_dir+"/"+name+".para"
+        make_para("test_data/ref3.0/ref3.0.para", para,
+                  {"grid (nx,ny)": set_first_values(grid),
+                   "RT: imin, imax, n_incl": set_first_values("45. 45. 1")})
+        run_dir = root_dir+"/"+name
+        os.makedirs(run_dir+"/data_th")
+        shutil.copy("test_data/ref3.0/data_th/Temperature.fits.gz", run_dir+"/data_th")
+        run_mcfost(para, run_dir, "-mol -no_T -no_mol_subpixels -no_mol_dust_scatt"+opt)
+        # axes (azimuth, inclination, transition, velocity, y, x)
+        maps[name] = fits.getdata(output_file(run_dir+"/data_CO/lines.fits.gz")).astype(float)
+    full = maps["full"]
+    for name, sub in [("zoom", full[..., 25:75, 25:75]), ("rect", full[..., 20:80, :])]:
+        assert maps[name].shape == sub.shape
+        diff = np.abs(maps[name] - sub) / sub.max(axis=(-2,-1), keepdims=True)
+        ny, nx = diff.shape[-2:]
+        star = (slice(None),) * (diff.ndim - 2) + (slice(ny//2-1, ny//2+1), slice(nx//2-1, nx//2+1))
+        err_star = diff[star].max()
+        diff[star] = 0.0
+        print(f"{name}: max difference / channel peak = {diff.max():.2e} (star pixels: {err_star:.2e})")
+        assert diff.max() < 1e-6, f"{name} map differs from the central part of the full map"
+        assert err_star < 1e-3, f"{name}: star pixels differ from the full map"
+
+
 def test_mol_tau_surface():
     # Molecular tau = 1 surface map (-tau_surface) with several inclinations: every
     # inclination has surface pixels and the map is identical with 1 thread and with all

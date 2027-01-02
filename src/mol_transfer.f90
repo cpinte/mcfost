@@ -906,12 +906,13 @@ subroutine store_pixel_mol(imol,ipix,jpix,ibin,iaz,pixelsize,I_pix,lring)
   real(kind=dp), dimension(:), intent(in) :: I_pix
   logical, intent(in) :: lring
 
-  real(kind=dp), dimension(mol(imol)%n_speed_rt,mol(imol)%nTrans_raytracing) :: IP
+  real(kind=dp), dimension(:,:), allocatable :: IP ! on the heap: many channels possible
   real(kind=dp), dimension(mol(imol)%nTrans_raytracing) :: IPc
   real(kind=dp) :: omega
   integer :: i, n_line, iTrans
 
   n_line = mol(imol)%n_speed_rt * mol(imol)%nTrans_raytracing
+  allocate(IP(mol(imol)%n_speed_rt,mol(imol)%nTrans_raytracing))
   IP = reshape(I_pix(1:n_line), shape(IP))
   IPc = I_pix(n_line+1:)
 

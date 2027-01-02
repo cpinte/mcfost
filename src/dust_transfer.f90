@@ -2559,9 +2559,10 @@ subroutine quadtree_pixel(id,ray,tolerance,ictx,pixelcorner,dx,dy,u0,v0,w0,level
   real(kind=dp), intent(in) :: u0,v0,w0
   real(kind=dp), dimension(:), intent(out) :: I_pix
 
-  real(kind=dp), dimension(size(I_pix)) :: I_c, tol
+  real(kind=dp), dimension(:), allocatable :: I_c, tol ! on the heap: line maps can have many intensities
   real(kind=dp), dimension(3) :: center
 
+  allocate(I_c(size(I_pix)), tol(size(I_pix)))
   center(:) = pixelcorner(:) + 0.5_dp * (dx(:) + dy(:))
   call ray(id,ictx,center,u0,v0,w0,I_c)
   tol(:) = -1.0_dp ! set from the 4 children of the pixel
@@ -2657,7 +2658,7 @@ subroutine heavy_pixels(ray,tolerance,ictx,n,level_min,level_max,npix_x_max,Icor
   real(kind=dp), dimension(:,:), allocatable, intent(out) :: I_heavy
 
   real(kind=dp), dimension(:,:), allocatable :: I_item, tol_pix
-  real(kind=dp), dimension(n) :: I_c, I_mean, I_ray
+  real(kind=dp), dimension(:), allocatable :: I_c, I_mean, I_ray ! on the heap: line maps can have many intensities
   real(kind=dp), dimension(3) :: center, sdx, sdy, pos
   real(kind=dp) :: side
   integer :: i, j, n_heavy, n_sub, n_side, ih_item, it, a, b, k, id, alloc_status
@@ -2699,10 +2700,11 @@ subroutine heavy_pixels(ray,tolerance,ictx,n,level_min,level_max,npix_x_max,Icor
 
   !$omp parallel default(none) &
   !$omp shared(n_heavy,n_sub,n_side,ih,jh,tol_pix,I_item,Icorner,dx,dy,sdx,sdy,side,u0,v0,w0) &
-  !$omp shared(ictx,level_min,level_max) &
+  !$omp shared(ictx,level_min,level_max,n) &
   !$omp private(it,ih_item,a,b,k,center,pos,I_c,I_mean,I_ray,id)
   id = 1
   !$ id = omp_get_thread_num() + 1
+  allocate(I_c(n), I_mean(n), I_ray(n))
 
   ! Tolerance of each pixel, from the mean of the rays at the centres of its 4 quarters (as in
   ! refine_subpixel at the pixel level), only if the flux criterion is tested below levels_split
@@ -2736,6 +2738,7 @@ subroutine heavy_pixels(ray,tolerance,ictx,n,level_min,level_max,npix_x_max,Icor
           tol_pix(:,ih_item),I_c,I_item(:,it))
   enddo
   !$omp end do
+  deallocate(I_c, I_mean, I_ray)
   !$omp end parallel
 
   ! Mean over the sub-pixels
