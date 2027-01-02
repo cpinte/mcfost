@@ -2078,12 +2078,13 @@ subroutine dust_map(lambda,ibin,iaz)
      !$omp private(i,j,id) &
      !$omp shared(Icorner,lambda,pixelcorner,dx,dy,u,v,w,taille_pix,npix_x_max,npix_y,n_iter_min,n_iter_max,ibin,iaz,lheavy)
      id =1 ! For sequential code
+     !$ id = omp_get_thread_num() + 1
 
-     ! collapse: pixels distributed one by one, their cost varies by orders of magnitude
+     ! collapse: pixels distributed one by one, their cost varies by orders of magnitude (the
+     ! scheduling overhead is negligible, >= 5 rays per pixel)
      !$omp do schedule(dynamic,1) collapse(2)
      do i = 1, npix_x_max ! We only compute half the map if it is symmetric
         do j = 1,npix_y
-           !$ id = omp_get_thread_num() + 1
            if (lheavy(i,j)) cycle
            ! Bottom-left corner of the pixel
            pixelcorner(:,id) = Icorner(:) + (i-1) * dx(:) + (j-1) * dy(:)
